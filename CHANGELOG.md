@@ -3,7 +3,7 @@
 
 このファイルの形式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に従います。バージョニング方針は本文末尾の「セマンティックバージョニング」を参照してください。
 
-## [0.70.1](https://github.com/sahenjp/RustXNG/compare/v0.70.0...v0.70.1) (2026-12-18)
+## [0.70.1](https://github.com/RustXNG/RustXNG/compare/v0.70.0...v0.70.1) (2026-12-18)
 
 ### Bug Fixes
 
@@ -11,7 +11,7 @@
 * **Clean-profile & evidence invariants:** Enforced `Searcher::is_local_only()` (covering both `SearchMode::LocalOnly` and engine-free `--profile clean` instances) inside `ResearchExecutor` so no outbound page fetches, site maps, or LLM calls run at any depth. Rebuilt budgeted `/search?include_evidence=1&max_tokens=...` evidence bundles from the retained result text so every verified quote span matches the returned text.
 * **Page cache & async runtime:** Restricted redirected session-cache storage strictly to `hops > 0` with per-key invalidation epoch checks against stale out-of-order restores, moved PDF Markdown chunking off Tokio async workers via `spawn_blocking`, bounded concurrency test waits, and documented the 128-document evidence bound and LLM request accounting in `docs/openapi.yaml`.
 
-## [0.70.0](https://github.com/sahenjp/RustXNG/compare/v0.60.1...v0.70.0) (2026-12-18)
+## [0.70.0](https://github.com/RustXNG/RustXNG/compare/v0.60.1...v0.70.0) (2026-12-18)
 
 ### Features
 
@@ -24,13 +24,13 @@
 
 * **Pre-release audit hardening:** Enforced zero-network isolation in `local_only` mode across all research depths (including LLM planning/synthesis), prevented cross-origin redirect header leakage by disabling automatic redirects by default across Rust/Python/TypeScript clients, enforced hop-level `Cache-Control` deadlines and `robots.txt` revalidation inside `FETCH_TIMEOUT`, regenerated chunks from final budget-trimmed Markdown to keep `char_start..char_end` spans exact, moved MCP `read_page`/`search` grounding and fitting off async workers, validated `read_page.query` (2,048 chars) and `include_evidence` strictly, and bounded evidence/CSV/XML/JSON/SSE buffers against pathological inputs.
 
-## [0.60.1](https://github.com/sahenjp/RustXNG/compare/v0.60.0...v0.60.1) (2026-12-18)
+## [0.60.1](https://github.com/RustXNG/RustXNG/compare/v0.60.0...v0.60.1) (2026-12-18)
 
 ### Bug Fixes
 
 * **Tests:** Updated `tests/hybrid_search_v060.rs` reload and readiness integration tests to verify index creation and in-place reload across all platforms without renaming open memory-mapped index directories on Windows.
 
-## [0.60.0](https://github.com/sahenjp/RustXNG/compare/v0.50.1...v0.60.0) (2026-12-18)
+## [0.60.0](https://github.com/RustXNG/RustXNG/compare/v0.50.1...v0.60.0) (2026-12-18)
 
 ### Features
 
@@ -43,13 +43,13 @@
 
 * **Index restore & crawler hardening:** Regenerated and validated Tantivy `.managed.json` entries on restore/verify/migrate/compact to prevent untrusted backups from referencing paths outside the index root. Replaced predictable temp files with `NamedTempFile` and directory syncs, preserved non-index directories on restore, enforced file/entry/URL/DNS-label bounds across sidecars and manifests, prevented `--prune-missing` from deleting documents during interrupted/resumed/304/backoff-incomplete crawls, moved frontier completion and metadata updates strictly after durable index commits, and enforced public-address validation and no-redirect policy on public embedding endpoints.
 
-## [0.50.1](https://github.com/sahenjp/RustXNG/compare/v0.50.0...v0.50.1) (2026-12-18)
+## [0.50.1](https://github.com/RustXNG/RustXNG/compare/v0.50.0...v0.50.1) (2026-12-18)
 
 ### Bug Fixes
 
 * **Release & CI:** Enforced explicit UTF-8 stdio decoding in `tools/mcp_smoke.py` and set `PYTHONUTF8=1` in `.github/workflows/release.yml` so Windows release smoke tests decode non-ASCII MCP schema text cleanly under `cp1252` locales. Serialized `rendered_pages` tests (`--test-threads=1`) in CI to prevent concurrent browser cold-start timeouts on Windows runners.
 
-## [0.50.0](https://github.com/sahenjp/RustXNG/compare/v0.41.0...v0.50.0) (2026-12-18)
+## [0.50.0](https://github.com/RustXNG/RustXNG/compare/v0.41.0...v0.50.0) (2026-12-18)
 
 ### Features
 
@@ -62,19 +62,19 @@
 
 * **MCP & ranking invariants:** Preserved full snippets when MCP explanation payloads exceed tight budgets and drop optional explanations, enforced the 2,048-character query limit in MCP `search`, validated ranking/embedding weights as finite and bounded, parsed IPv6 hosts and trailing DNS dots via `url::Url` for host diversity, aligned longest-match canonical-host selection with `authority()`, and re-sorted results after duplicate-only site-scoped score promotions.
 
-## [0.41.0](https://github.com/sahenjp/RustXNG/compare/v0.40.1...v0.41.0) (2026-12-14)
+## [0.41.0](https://github.com/RustXNG/RustXNG/compare/v0.40.1...v0.41.0) (2026-12-14)
 
 
 ### Features
 
-* **pipeline:** wire QueryUnderstanding, Adaptive Routing, and Advanced Ranking ([#17](https://github.com/sahenjp/RustXNG/issues/17)) ([ea0f50b](https://github.com/sahenjp/RustXNG/commit/ea0f50bd71dabd40a7e889f63117d6961490211a))
-* **query:** add LLM-independent query understanding and intent analysis ([#15](https://github.com/sahenjp/RustXNG/issues/15)) ([9ec18d2](https://github.com/sahenjp/RustXNG/commit/9ec18d241aca1f4c60d2ad53a8dc497039c4d490))
-* **ranking:** add RRF fusion, freshness boost, spam penalty, and explainability ([#16](https://github.com/sahenjp/RustXNG/issues/16)) ([ebf1ed6](https://github.com/sahenjp/RustXNG/commit/ebf1ed6e7e29730568210976c69d3fcc1c81e551))
+* **pipeline:** wire QueryUnderstanding, Adaptive Routing, and Advanced Ranking ([3c44f8c](https://github.com/RustXNG/RustXNG/commit/3c44f8c632df1554073f020a2475938174707f35))
+* **query:** add LLM-independent query understanding and intent analysis ([8830ed4](https://github.com/RustXNG/RustXNG/commit/8830ed4b3a39201df2c770be2f7237fedb67699e))
+* **ranking:** add RRF fusion, freshness boost, spam penalty, and explainability ([0644a2f](https://github.com/RustXNG/RustXNG/commit/0644a2feac9b817fa7db5ebb193defa17a72894f))
 
 
 ### Bug Fixes
 
-* **network:** allow private proxies for engine requests ([#2](https://github.com/sahenjp/RustXNG/issues/2)) ([58bcce3](https://github.com/sahenjp/RustXNG/commit/58bcce3f17e5097106acce1b61183e8750696059)), closes [#1](https://github.com/sahenjp/RustXNG/issues/1)
+* **network:** allow private proxies for engine requests ([f9e1eda](https://github.com/RustXNG/RustXNG/commit/f9e1eda7c97a79a366687e5427f93b83b7ddc2d6))
 
 ## [0.40.1](https://github.com/RustXNG/RustXNG/compare/v0.40.0...v0.40.1) (2026-11-25)
 
@@ -117,86 +117,86 @@
 
 ### Features
 
-* **cli:** add --check-config with readiness and warnings ([57c00bc](https://github.com/RustXNG/RustXNG/commit/57c00bc934bf1179033aa0f91b3920c75d1ff178))
-* **eval:** offline rank-fusion lab ([4e0cd68](https://github.com/RustXNG/RustXNG/commit/4e0cd688d834ec33e14b439327a11a7b3b45867a))
-* **network:** conditional GET revalidation and Retry-After support ([09b4e4c](https://github.com/RustXNG/RustXNG/commit/09b4e4c889133f2753392f5486e4df60063a0907))
-* **observability:** count response classes and search duration ([651b758](https://github.com/RustXNG/RustXNG/commit/651b75847021aa559df894d14e03bda5a04e18d6))
-* **results:** distillation — merge transfers and expose relevance (upstream-exceeding) ([f7639ce](https://github.com/RustXNG/RustXNG/commit/f7639cede00634a48db3261709bc359752f109eb))
-* **server:** bound the shutdown drain with shutdown_grace ([71388da](https://github.com/RustXNG/RustXNG/commit/71388da6a6199c2cddb535691c0955220aa568cd))
-* **web:** request-format errors, /readyz, limits and branding ([91a8f67](https://github.com/RustXNG/RustXNG/commit/91a8f67feeb3c435731a29fbb25eae931aa04d9c))
+* **cli:** add --check-config with readiness and warnings ([69f3304](https://github.com/RustXNG/RustXNG/commit/69f3304cd7592402439c8c28dc5c371476efa070))
+* **eval:** offline rank-fusion lab ([a38b05c](https://github.com/RustXNG/RustXNG/commit/a38b05c1f2120f2c4e3c7c23905b0280980e3468))
+* **network:** conditional GET revalidation and Retry-After support ([a7d3932](https://github.com/RustXNG/RustXNG/commit/a7d3932a55de1ac7c5086613c1e415598c4c161e))
+* **observability:** count response classes and search duration ([8a11fb5](https://github.com/RustXNG/RustXNG/commit/8a11fb5896e6510b384983de0f26c5b530e2b32d))
+* **results:** distillation — merge transfers and expose relevance (upstream-exceeding) ([6de462d](https://github.com/RustXNG/RustXNG/commit/6de462dc4e0276c9615fb54086bd4aeb5dcbf595))
+* **server:** bound the shutdown drain with shutdown_grace ([af10f00](https://github.com/RustXNG/RustXNG/commit/af10f00e5182adf37599ea29e208bbbb07209e52))
+* **web:** request-format errors, /readyz, limits and branding ([1734746](https://github.com/RustXNG/RustXNG/commit/17347465cd3d40c7559adb1f201d2084a64097a7))
 
 
 ### Bug Fixes
 
-* **cache:** namespace Valkey keys and clear them with SCAN ([3cd66cb](https://github.com/RustXNG/RustXNG/commit/3cd66cbfc84c8d24bc44bad06ad212c5d5f184fd))
-* **engine:** survive a poisoned state lock and bound suspension windows ([e6181cb](https://github.com/RustXNG/RustXNG/commit/e6181cb1947c322508f4df6e86630f3542597e9b))
-* **web:** charge media to the page window and check the limiter first ([a69f961](https://github.com/RustXNG/RustXNG/commit/a69f961f535c3fe1785a6ff6b5439771cc0ef554))
-* **web:** stop CSV cells from starting a spreadsheet formula ([78eba37](https://github.com/RustXNG/RustXNG/commit/78eba37fcf3b43e46e054ab26df40b73d049d073))
+* **cache:** namespace Valkey keys and clear them with SCAN ([aee2385](https://github.com/RustXNG/RustXNG/commit/aee238520908d3d86f386f65be372ffbd1595c69))
+* **engine:** survive a poisoned state lock and bound suspension windows ([a3de742](https://github.com/RustXNG/RustXNG/commit/a3de74250598d81c869d99339e74d4b49acfb89d))
+* **web:** charge media to the page window and check the limiter first ([5b40c4d](https://github.com/RustXNG/RustXNG/commit/5b40c4d25b306638dfe6bcf9fb58885aca5c4a4f))
+* **web:** stop CSV cells from starting a spreadsheet formula ([34d2f87](https://github.com/RustXNG/RustXNG/commit/34d2f875811f25ee77c59462a0ee95b9f7cbe09f))
 
-## [0.31.2](https://github.com/sahenjp/RustXNG/compare/v0.31.1...v0.31.2) (2026-11-11)
-
-
-### Bug Fixes
-
-* parse the LLM query array as JSON instead of splitting on commas ([#134](https://github.com/sahenjp/RustXNG/issues/134)) ([fee1a93](https://github.com/sahenjp/RustXNG/commit/fee1a93d2facf1b68153761ef7386fb0c85a47cd))
-* update rustix to 1.1.6 for RUSTSEC-2026-0486 ([c07945e](https://github.com/sahenjp/RustXNG/commit/c07945e6c9f426f0507d9eb710b42cf6bf4d76f4))
-* validate timeout_limit at the HTTP entry point instead of panicking on inf ([#135](https://github.com/sahenjp/RustXNG/issues/135)) ([f318d72](https://github.com/sahenjp/RustXNG/commit/f318d725df6991d75f238fae8c478aa74fe074dd))
-
-## [0.31.1](https://github.com/sahenjp/RustXNG/compare/v0.31.0...v0.31.1) (2026-11-09)
+## [0.31.2](https://github.com/RustXNG/RustXNG/compare/v0.31.1...v0.31.2) (2026-11-11)
 
 
 ### Bug Fixes
 
-* address X feedback — terms notice for full, honest benchmark framing ([de1afa5](https://github.com/sahenjp/RustXNG/commit/de1afa5f9df661e765fdacc26ec7db80556118f4))
-* clear RUSTSEC-2026-0459 and RUSTSEC-2026-0462; raise MSRV to 1.89 ([3fa85f0](https://github.com/sahenjp/RustXNG/commit/3fa85f076fcfae04738e1df0e458b4e43e840555))
+* parse the LLM query array as JSON instead of splitting on commas ([#134](https://github.com/RustXNG/RustXNG/issues/134)) ([ed23f3a](https://github.com/RustXNG/RustXNG/commit/ed23f3ade57a733b25556bc98d2ad8e34580fd8c))
+* update rustix to 1.1.6 for RUSTSEC-2026-0486 ([371b5f3](https://github.com/RustXNG/RustXNG/commit/371b5f38fc5360eb223b18fedc3daa504dbdd7e2))
+* validate timeout_limit at the HTTP entry point instead of panicking on inf ([#135](https://github.com/RustXNG/RustXNG/issues/135)) ([81c6895](https://github.com/RustXNG/RustXNG/commit/81c6895527a87adca30bf89579133c23761ee605))
 
-## [0.31.0](https://github.com/sahenjp/RustXNG/compare/v0.30.0...v0.31.0) (2026-11-08)
+## [0.31.1](https://github.com/RustXNG/RustXNG/compare/v0.31.0...v0.31.1) (2026-11-09)
+
+
+### Bug Fixes
+
+* address X feedback — terms notice for full, honest benchmark framing ([94740fd](https://github.com/RustXNG/RustXNG/commit/94740fd6faca1cfb65fa50d593e79650111bc849))
+* clear RUSTSEC-2026-0459 and RUSTSEC-2026-0462; raise MSRV to 1.89 ([2d7c96e](https://github.com/RustXNG/RustXNG/commit/2d7c96e4ab0a84442f46dc95e55ac6de47a92462))
+
+## [0.31.0](https://github.com/RustXNG/RustXNG/compare/v0.30.0...v0.31.0) (2026-11-08)
 
 
 ### Features
 
-* raw content statuses, renderer fallback and configurable body limit ([#128](https://github.com/sahenjp/RustXNG/issues/128)) ([b893f1d](https://github.com/sahenjp/RustXNG/commit/b893f1d1996b8dd99d9334433a5f653bedfd3e3d))
+* raw content statuses, renderer fallback and configurable body limit ([#128](https://github.com/RustXNG/RustXNG/issues/128)) ([da2270d](https://github.com/RustXNG/RustXNG/commit/da2270d6a0a37db3e21fca36903ba012bc0b9fd3))
 
 
 ### Bug Fixes
 
-* **release:** recover image publishing for already-published releases ([#117](https://github.com/sahenjp/RustXNG/issues/117)) ([5535a15](https://github.com/sahenjp/RustXNG/commit/5535a153cff10a36d3ef0617f87a6cf1b40dc2c9))
+* **release:** recover image publishing for already-published releases ([#117](https://github.com/RustXNG/RustXNG/issues/117)) ([0174380](https://github.com/RustXNG/RustXNG/commit/0174380905dd2a99b338424e180cf88d1f588c16))
 
-## [0.30.0](https://github.com/sahenjp/RustXNG/compare/v0.29.0...v0.30.0) (2026-11-06)
+## [0.30.0](https://github.com/RustXNG/RustXNG/compare/v0.29.0...v0.30.0) (2026-11-06)
 
 
 ### Features
 
-* three-profile design — offline clean, compliant standard, everything full ([87518cd](https://github.com/sahenjp/RustXNG/commit/87518cdc7fb2d671e53ba40dc58372ea3a52e1a8))
+* three-profile design — offline clean, compliant standard, everything full ([2735b01](https://github.com/RustXNG/RustXNG/commit/2735b01d7fea9dfce42375b60963e7cc83b44965))
 
 
 ### Bug Fixes
 
-* integrate pending retrieval, fetch and maintenance changes ([#113](https://github.com/sahenjp/RustXNG/issues/113)) ([856ba22](https://github.com/sahenjp/RustXNG/commit/856ba228f728909042452ccb8f0b6a5b5487994b))
-* strict engine names, quieter default logs, renderer render budget ([81d21cc](https://github.com/sahenjp/RustXNG/commit/81d21cc90c16e10b04df99147335e1a8f141544b))
+* integrate pending retrieval, fetch and maintenance changes ([#113](https://github.com/RustXNG/RustXNG/issues/113)) ([be40ca5](https://github.com/RustXNG/RustXNG/commit/be40ca5869ac3a8bcb8c49c84ceeb1ab786f264e))
+* strict engine names, quieter default logs, renderer render budget ([94c00e2](https://github.com/RustXNG/RustXNG/commit/94c00e2752de2a85376ca040207f72ab3ff657dd))
 
-## [0.29.0](https://github.com/sahenjp/RustXNG/compare/v0.28.0...v0.29.0) (2026-11-05)
+## [0.29.0](https://github.com/RustXNG/RustXNG/compare/v0.28.0...v0.29.0) (2026-11-05)
 
 
 ### Features
 
-* provider audit rollout, official-site language variants, index diversity and tavily engine ([#111](https://github.com/sahenjp/RustXNG/issues/111)) ([305943d](https://github.com/sahenjp/RustXNG/commit/305943d069c75bb6ed0813ccc3c40d658ef92fa1))
-* three-profile design — offline clean, compliant standard, everything full ([#112](https://github.com/sahenjp/RustXNG/issues/112)) ([ccb3b01](https://github.com/sahenjp/RustXNG/commit/ccb3b01b71d9de3001aa2cab2dcfab9491586d2f))
+* provider audit rollout, official-site language variants, index diversity and tavily engine ([#111](https://github.com/RustXNG/RustXNG/issues/111)) ([a2ca51c](https://github.com/RustXNG/RustXNG/commit/a2ca51c413fdd92763685485b9613ed079027456))
+* three-profile design — offline clean, compliant standard, everything full ([#112](https://github.com/RustXNG/RustXNG/issues/112)) ([7f9efc2](https://github.com/RustXNG/RustXNG/commit/7f9efc2822bc58f8390bbe10cbcd86ec8c98d021))
 
 
 ### Bug Fixes
 
-* harden Standard providers and coalesce cached requests ([#105](https://github.com/sahenjp/RustXNG/issues/105)) ([7b284c0](https://github.com/sahenjp/RustXNG/commit/7b284c0b7819d8fffe6a2a985d707c835032ce04))
-* **mcp:** search full-page evidence and improve CJK passage matching ([#100](https://github.com/sahenjp/RustXNG/issues/100)) ([650327f](https://github.com/sahenjp/RustXNG/commit/650327f156eea0ebf4bd472951cbe95a35916fd3))
+* harden Standard providers and coalesce cached requests ([#105](https://github.com/RustXNG/RustXNG/issues/105)) ([cd88e2a](https://github.com/RustXNG/RustXNG/commit/cd88e2aefac6bc198bce6aea803c1c56afdae1b1))
+* **mcp:** search full-page evidence and improve CJK passage matching ([#100](https://github.com/RustXNG/RustXNG/issues/100)) ([e2463c7](https://github.com/RustXNG/RustXNG/commit/e2463c7bdbc4c41b1cc76285f4629b5a335673e5))
 
-## [0.28.0](https://github.com/sahenjp/RustXNG/compare/v0.27.1...v0.28.0) (2026-11-04)
+## [0.28.0](https://github.com/RustXNG/RustXNG/compare/v0.27.1...v0.28.0) (2026-11-04)
 
 
 ### Features
 
-* add DeepSeek search and fetch backends ([#97](https://github.com/sahenjp/RustXNG/issues/97)) ([a2628a1](https://github.com/sahenjp/RustXNG/commit/a2628a1d0edcd3597fade6a7ec820c2fa1f93877))
-* read PDF and JavaScript page content ([#91](https://github.com/sahenjp/RustXNG/issues/91)) ([4c58b7e](https://github.com/sahenjp/RustXNG/commit/4c58b7e9dcb1474b9f59554410b35e676306e430))
-* switchable standard/full/clean profiles, own crawl and faster merge ([#96](https://github.com/sahenjp/RustXNG/issues/96)) ([b90b2a4](https://github.com/sahenjp/RustXNG/commit/b90b2a4b3134c367cda38dd9c04a5d4893153884))
+* add DeepSeek search and fetch backends ([#97](https://github.com/RustXNG/RustXNG/issues/97)) ([57b3cc0](https://github.com/RustXNG/RustXNG/commit/57b3cc01ce3b43e479138a5140acc2e302db146f))
+* read PDF and JavaScript page content ([#91](https://github.com/RustXNG/RustXNG/issues/91)) ([92c1857](https://github.com/RustXNG/RustXNG/commit/92c1857e047d8ed00f0439c3344d5aba06c4918d))
+* switchable standard/full/clean profiles, own crawl and faster merge ([#96](https://github.com/RustXNG/RustXNG/issues/96)) ([05b161f](https://github.com/RustXNG/RustXNG/commit/05b161f690129b8a881921ab255c4dc9fe98c0a7))
   * `--profile standard|full|clean`（環境変数 `RUSTXNG_PROFILE`）で検索先の構成を切り替える。既定は通常版（standard）。フル版は規約で自動取得を禁止・未確認の検索先を含むため、自分専用のインスタンスで各提供元の規約を確認して使う
   * Wikidata から公式サイト・リポジトリ・arXiv を補う、名指しされた専門エンジン（arxiv・npm など）を呼ぶ、質問の言語に合うページを上げる、自前索引の検索をエンジンと並行に
   * 自前クローラー（サイトマップのホスト別上限、`--within-seed-path`、`--skip-indexed`）と Wikipedia ダンプの索引（`rustxng-wikidump`）
@@ -206,36 +206,36 @@
 
 ### Bug Fixes
 
-* **content:** keep line breaks and &lt;pre&gt; indentation in page text ([#93](https://github.com/sahenjp/RustXNG/issues/93)) ([aea9a9d](https://github.com/sahenjp/RustXNG/commit/aea9a9d5631898dc954e4ceb6c8be3b70e9e5b63))
-* **search:** `language=all` を上流の SearXNG と同じく受け付ける（これまでは HTTP 400）([#96](https://github.com/sahenjp/RustXNG/issues/96))
-* **fetch:** `read_page` と `include_raw_content` がサイトの robots.txt（RFC 9309）に従う ([#96](https://github.com/sahenjp/RustXNG/issues/96))
-* **deps:** quick-xml 0.42 に更新 ([#75](https://github.com/sahenjp/RustXNG/issues/75))
+* **content:** keep line breaks and &lt;pre&gt; indentation in page text ([#93](https://github.com/RustXNG/RustXNG/issues/93)) ([6a554f1](https://github.com/RustXNG/RustXNG/commit/6a554f1de9a4354b70a8c68bf046c08c502c928b))
+* **search:** `language=all` を上流の SearXNG と同じく受け付ける（これまでは HTTP 400）([#96](https://github.com/RustXNG/RustXNG/issues/96))
+* **fetch:** `read_page` と `include_raw_content` がサイトの robots.txt（RFC 9309）に従う ([#96](https://github.com/RustXNG/RustXNG/issues/96))
+* **deps:** quick-xml 0.42 に更新 ([#75](https://github.com/RustXNG/RustXNG/issues/75))
 
-## [0.27.1](https://github.com/sahenjp/RustXNG/compare/v0.27.0...v0.27.1) (2026-11-03)
+## [0.27.1](https://github.com/RustXNG/RustXNG/compare/v0.27.0...v0.27.1) (2026-11-03)
 
 
 ### Bug Fixes
 
-* **security:** harden proxied SVG responses ([#82](https://github.com/sahenjp/RustXNG/issues/82)) ([4270d4a](https://github.com/sahenjp/RustXNG/commit/4270d4a2414d87733d05770c35862c1a0eb5bb03))
+* **security:** harden proxied SVG responses ([#82](https://github.com/RustXNG/RustXNG/issues/82)) ([d2a9931](https://github.com/RustXNG/RustXNG/commit/d2a9931e3dd5b4bd8a73dd32cd543842c1627503))
 
-## [0.27.0](https://github.com/sahenjp/RustXNG/compare/v0.26.0...v0.27.0) (2026-11-03)
+## [0.27.0](https://github.com/RustXNG/RustXNG/compare/v0.26.0...v0.27.0) (2026-11-03)
 
 
 ### Features
 
-* エージェント導入を整備し、既定ポートを29483へ移行 ([#23](https://github.com/sahenjp/RustXNG/issues/23)) ([c031e10](https://github.com/sahenjp/RustXNG/commit/c031e1004baad739a10255ef2cca9c4e6dbca56a))
+* エージェント導入を整備し、既定ポートを29483へ移行 ([#23](https://github.com/RustXNG/RustXNG/issues/23)) ([c0666d2](https://github.com/RustXNG/RustXNG/commit/c0666d2efa13d7e4be79cb45e5196e74b20dc21b))
 
 
 ### Bug Fixes
 
-* apply the request limiter to research ([#54](https://github.com/sahenjp/RustXNG/issues/54)) ([f47619f](https://github.com/sahenjp/RustXNG/commit/f47619f7f0d5babe8e6224d585f3f34785553f20))
-* enforce media response limits while reading ([#55](https://github.com/sahenjp/RustXNG/issues/55)) ([e8caecc](https://github.com/sahenjp/RustXNG/commit/e8caecc281fe4644302aa8b9f622d55caf35b9b5))
-* fail closed for per-engine proxy overrides ([#53](https://github.com/sahenjp/RustXNG/issues/53)) ([3f64bb5](https://github.com/sahenjp/RustXNG/commit/3f64bb5391b0bafb3773af5b86b4369451a5da90))
-* honor provider selection and correct benchmark claims ([#65](https://github.com/sahenjp/RustXNG/issues/65)) ([0833803](https://github.com/sahenjp/RustXNG/commit/08338038491d57adcfa4990ddf3d8925af292f4e))
-* integrate reviewed maintenance and isolate public media fetching ([#62](https://github.com/sahenjp/RustXNG/issues/62)) ([9811044](https://github.com/sahenjp/RustXNG/commit/9811044efc01f353bcce009d5e81eb375dfa1110))
-* reject executable schemes in search results ([#52](https://github.com/sahenjp/RustXNG/issues/52)) ([13436ac](https://github.com/sahenjp/RustXNG/commit/13436acf5946948d1c01218cd2fc7ff6673510ac))
-* **security:** harden untrusted fetching and update vulnerable dependencies ([#77](https://github.com/sahenjp/RustXNG/issues/77)) ([e62b48e](https://github.com/sahenjp/RustXNG/commit/e62b48e364fac0da88596274fbf804ec5453ee20))
-* 検索連携の修正を統合し、MCP・出力上限・ARM64を整備 ([#43](https://github.com/sahenjp/RustXNG/issues/43)) ([188f778](https://github.com/sahenjp/RustXNG/commit/188f778e0acf460dbdf5010413f3f0aac6877d14))
+* apply the request limiter to research ([#54](https://github.com/RustXNG/RustXNG/issues/54)) ([373c136](https://github.com/RustXNG/RustXNG/commit/373c1367622efa1cd9a1e0d5ccc69bed357177e5))
+* enforce media response limits while reading ([#55](https://github.com/RustXNG/RustXNG/issues/55)) ([2a63353](https://github.com/RustXNG/RustXNG/commit/2a6335327bbd7aa9078f4f9dca3a08fdeb07f3d4))
+* fail closed for per-engine proxy overrides ([#53](https://github.com/RustXNG/RustXNG/issues/53)) ([ffad8d8](https://github.com/RustXNG/RustXNG/commit/ffad8d871f5fd8ed13344b2e6ad4f9c073fdbecf))
+* honor provider selection and correct benchmark claims ([#65](https://github.com/RustXNG/RustXNG/issues/65)) ([b49fe4c](https://github.com/RustXNG/RustXNG/commit/b49fe4c35d4f8672c653db4196586ba15526a2dc))
+* integrate reviewed maintenance and isolate public media fetching ([#62](https://github.com/RustXNG/RustXNG/issues/62)) ([f7cd5ab](https://github.com/RustXNG/RustXNG/commit/f7cd5ab7b491314d6f2ed3bd20e009913673dd33))
+* reject executable schemes in search results ([#52](https://github.com/RustXNG/RustXNG/issues/52)) ([b9098d6](https://github.com/RustXNG/RustXNG/commit/b9098d605dc3b6e89c48cede07199f5c941ed326))
+* **security:** harden untrusted fetching and update vulnerable dependencies ([#77](https://github.com/RustXNG/RustXNG/issues/77)) ([2e84f42](https://github.com/RustXNG/RustXNG/commit/2e84f42a6ec7ab9bbb45f65b60adb735bd8073c4))
+* 検索連携の修正を統合し、MCP・出力上限・ARM64を整備 ([#43](https://github.com/RustXNG/RustXNG/issues/43)) ([42844b2](https://github.com/RustXNG/RustXNG/commit/42844b200411f8e366ee7db3b7704c1a93b07300))
 
 ## [Unreleased]
 
@@ -279,7 +279,7 @@
 
 ### Added
 
-- **Docker イメージを GHCR へ公開**（`.github/workflows/docker.yml`）— タグ push で `ghcr.io/sahenjp/rustxng:<version>` と `:latest` を発行。公開後にコンテナを起動して `/healthz` を確認するスモークテスト付き
+- **Docker イメージを GHCR へ公開**（`.github/workflows/docker.yml`）— タグ push で `ghcr.io/rustxng/rustxng:<version>` と `:latest` を発行。公開後にコンテナを起動して `/healthz` を確認するスモークテスト付き
 - **英語 README を主に**（`README.md`）、日本語は `README.ja.md` へ。相互リンクを更新
 - **導入方法を4通り明記**: ビルド済みバイナリ / `cargo install` / Docker / ソースから
 - **リポジトリの説明とトピックを AI 向けに更新**（ai-agents / grounding / llm / mcp / rag / self-hosted を追加）

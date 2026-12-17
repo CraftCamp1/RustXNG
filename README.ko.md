@@ -30,11 +30,11 @@ RustXNG는 여러 검색 제공자의 결과를 하나의 순위 목록으로 �
 
 소스에서 빌드하려면 Rust 1.89 이상과 C 빌드 도구가 필요합니다.
 
-**1. 설치.** [Releases](https://github.com/sahenjp/rustxng/releases)에서 Linux, macOS, Windows용 바이너리를 받거나 Cargo를 사용합니다.
+**1. 설치.** [Releases](https://github.com/RustXNG/RustXNG/releases)에서 Linux, macOS, Windows용 바이너리를 받거나 Cargo를 사용합니다.
 
 <!-- x-release-please-start-version -->
 ```bash
-cargo install --git https://github.com/sahenjp/rustxng.git --tag v0.70.1 --locked
+cargo install --git https://github.com/RustXNG/RustXNG.git --tag v0.70.1 --locked
 ```
 <!-- x-release-please-end -->
 
@@ -44,7 +44,7 @@ cargo install --git https://github.com/sahenjp/rustxng.git --tag v0.70.1 --locke
 
 ```bash
 docker run --rm -p 127.0.0.1:29483:29483 \
-  -e SEARXNG_PORT=29483 ghcr.io/sahenjp/rustxng:latest \
+  -e SEARXNG_PORT=29483 ghcr.io/rustxng/rustxng:latest \
   --bind 0.0.0.0 --port 29483
 ```
 
@@ -156,6 +156,6 @@ rustxng --config my-settings.toml
 
 ## 라이선스
 
-RustXNG는 [AGPL-3.0-or-later](LICENSE) 라이선스로 제공됩니다. SearXNG의 설계와 엔진 동작을 바탕으로 했으며, 상류와 제3자 출처 표시는 [NOTICE](NOTICE)에 남아 있습니다. 버그 제보와 제안, 풀 리퀘스트는 [Issues](https://github.com/sahenjp/rustxng/issues)와 [Discussions](https://github.com/sahenjp/rustxng/discussions)에서 받습니다. 절차는 [CONTRIBUTING.md](CONTRIBUTING.md)를, 운영 구조는 [GOVERNANCE.md](GOVERNANCE.md)와 [MAINTAINERS.md](MAINTAINERS.md)를 참고하세요.
+RustXNG는 [AGPL-3.0-or-later](LICENSE) 라이선스로 제공됩니다. SearXNG의 설계와 엔진 동작을 바탕으로 했으며, 상류와 제3자 출처 표시는 [NOTICE](NOTICE)에 남아 있습니다. 버그 제보와 제안, 풀 리퀘스트는 [Issues](https://github.com/RustXNG/RustXNG/issues)와 [Discussions](https://github.com/RustXNG/RustXNG/discussions)에서 받습니다. 절차는 [CONTRIBUTING.md](CONTRIBUTING.md)를, 운영 구조는 [GOVERNANCE.md](GOVERNANCE.md)와 [MAINTAINERS.md](MAINTAINERS.md)를 참고하세요.
 
 코드 라이선스가 외부 검색 제공자의 데이터를 수집하거나 재배포할 권한을 주는 것은 아닙니다.

@@ -30,11 +30,11 @@ RustXNG merges results from independent search providers into one ranked list, t
 
 Requires Rust 1.89 or newer and a C build toolchain when you build from source.
 
-**1. Install.** Download a release binary for Linux, macOS or Windows from the [releases page](https://github.com/sahenjp/rustxng/releases), or use Cargo:
+**1. Install.** Download a release binary for Linux, macOS or Windows from the [releases page](https://github.com/RustXNG/RustXNG/releases), or use Cargo:
 
 <!-- x-release-please-start-version -->
 ```bash
-cargo install --git https://github.com/sahenjp/rustxng.git --tag v0.70.1 --locked
+cargo install --git https://github.com/RustXNG/RustXNG.git --tag v0.70.1 --locked
 ```
 <!-- x-release-please-end -->
 
@@ -44,7 +44,7 @@ Verify the SHA-256 sidecar next to any downloaded asset before running it.
 
 ```bash
 docker run --rm -p 127.0.0.1:29483:29483 \
-  -e SEARXNG_PORT=29483 ghcr.io/sahenjp/rustxng:latest \
+  -e SEARXNG_PORT=29483 ghcr.io/rustxng/rustxng:latest \
   --bind 0.0.0.0 --port 29483
 ```
 
@@ -156,6 +156,6 @@ Merging many sources into one list raises hit rates, while single-index APIs lik
 
 ## License
 
-RustXNG is licensed under [AGPL-3.0-or-later](LICENSE). It builds on SearXNG's design and engine behavior; upstream and third-party attribution is preserved in [NOTICE](NOTICE). Bug reports, ideas and pull requests are welcome through [Issues](https://github.com/sahenjp/rustxng/issues), [Discussions](https://github.com/sahenjp/rustxng/discussions) and [CONTRIBUTING.md](CONTRIBUTING.md); see also [GOVERNANCE.md](GOVERNANCE.md) and [MAINTAINERS.md](MAINTAINERS.md).
+RustXNG is licensed under [AGPL-3.0-or-later](LICENSE). It builds on SearXNG's design and engine behavior; upstream and third-party attribution is preserved in [NOTICE](NOTICE). Bug reports, ideas and pull requests are welcome through [Issues](https://github.com/RustXNG/RustXNG/issues), [Discussions](https://github.com/RustXNG/RustXNG/discussions) and [CONTRIBUTING.md](CONTRIBUTING.md); see also [GOVERNANCE.md](GOVERNANCE.md) and [MAINTAINERS.md](MAINTAINERS.md).
 
 A code license does not grant permission to collect or redistribute data from external search providers.

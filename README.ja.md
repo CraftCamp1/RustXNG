@@ -30,11 +30,11 @@ RustXNGは複数の検索サービスの結果を1つの順位リストに統合
 
 ソースからビルドする場合はRust 1.89以降とCのビルド環境が必要です。
 
-**1. 導入。** [Releases](https://github.com/sahenjp/rustxng/releases)からLinux、macOS、Windows向けのバイナリを入手するか、Cargoを使います。
+**1. 導入。** [Releases](https://github.com/RustXNG/RustXNG/releases)からLinux、macOS、Windows向けのバイナリを入手するか、Cargoを使います。
 
 <!-- x-release-please-start-version -->
 ```bash
-cargo install --git https://github.com/sahenjp/rustxng.git --tag v0.70.1 --locked
+cargo install --git https://github.com/RustXNG/RustXNG.git --tag v0.70.1 --locked
 ```
 <!-- x-release-please-end -->
 
@@ -44,7 +44,7 @@ cargo install --git https://github.com/sahenjp/rustxng.git --tag v0.70.1 --locke
 
 ```bash
 docker run --rm -p 127.0.0.1:29483:29483 \
-  -e SEARXNG_PORT=29483 ghcr.io/sahenjp/rustxng:latest \
+  -e SEARXNG_PORT=29483 ghcr.io/rustxng/rustxng:latest \
   --bind 0.0.0.0 --port 29483
 ```
 
@@ -156,6 +156,6 @@ rustxng --config my-settings.toml
 
 ## ライセンス
 
-RustXNGは[AGPL-3.0-or-later](LICENSE)で提供されます。SearXNGの設計とエンジンの挙動を土台にしており、上流と第三者の帰属表示は[NOTICE](NOTICE)に残しています。不具合の報告や提案、プルリクエストは[Issues](https://github.com/sahenjp/rustxng/issues)と[Discussions](https://github.com/sahenjp/rustxng/discussions)で受け付けます。手順は[CONTRIBUTING.md](CONTRIBUTING.md)にあります。[GOVERNANCE.md](GOVERNANCE.md)と[MAINTAINERS.md](MAINTAINERS.md)も参照してください。
+RustXNGは[AGPL-3.0-or-later](LICENSE)で提供されます。SearXNGの設計とエンジンの挙動を土台にしており、上流と第三者の帰属表示は[NOTICE](NOTICE)に残しています。不具合の報告や提案、プルリクエストは[Issues](https://github.com/RustXNG/RustXNG/issues)と[Discussions](https://github.com/RustXNG/RustXNG/discussions)で受け付けます。手順は[CONTRIBUTING.md](CONTRIBUTING.md)にあります。[GOVERNANCE.md](GOVERNANCE.md)と[MAINTAINERS.md](MAINTAINERS.md)も参照してください。
 
 コードのライセンスは、外部の検索サービスが提供するデータの取得や再配布を許可するものではありません。
