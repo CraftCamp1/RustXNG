@@ -54,25 +54,38 @@ const ogImageUrl = `${siteOrigin}/logo-wordmark.png`;
   <body>
     <slot />
     <script is:inline>
-      function syncThemeButton() {
+      function syncControls() {
         const btn = document.getElementById('theme-toggle');
-        if (!btn) return;
-        btn.onclick = () => {
-          const next =
-            document.documentElement.dataset.theme === 'dark'
-              ? 'light'
-              : 'dark';
-          document.documentElement.dataset.theme = next;
-          localStorage.setItem('rustxng-theme', next);
-        };
+        if (btn) {
+          btn.onclick = () => {
+            const next =
+              document.documentElement.dataset.theme === 'dark'
+                ? 'light'
+                : 'dark';
+            document.documentElement.dataset.theme = next;
+            localStorage.setItem('rustxng-theme', next);
+          };
+        }
+        const langLink = document.getElementById('lang-toggle');
+        if (langLink) {
+          const persistLang = () => {
+            const choice = langLink.getAttribute('data-lang-choice');
+            if (choice === 'ja' || choice === 'en') {
+              document.cookie =
+                'rustxng_lang=' + choice + '; Path=/; Max-Age=31536000; SameSite=Lax';
+            }
+          };
+          langLink.onpointerdown = persistLang;
+          langLink.onclick = persistLang;
+        }
       }
       document.addEventListener('astro:after-swap', () => {
         const saved = localStorage.getItem('rustxng-theme');
         document.documentElement.dataset.theme =
           saved === 'light' || saved === 'dark' ? saved : 'dark';
-        syncThemeButton();
+        syncControls();
       });
-      syncThemeButton();
+      syncControls();
     </script>
   </body>
 </html>

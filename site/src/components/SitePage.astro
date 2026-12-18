@@ -79,7 +79,9 @@ const isJa = lang === 'ja';
         </button>
 
         <a
-          href={isJa ? '/en' : '/'}
+          id="lang-toggle"
+          href={isJa ? '/en/' : '/'}
+          data-lang-choice={isJa ? 'en' : 'ja'}
           class="inline-flex h-8 items-center rounded-md px-2.5 text-[12.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--ink)]"
         >
           {isJa ? 'EN' : 'JA'}
