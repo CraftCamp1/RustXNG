@@ -30,23 +30,25 @@ RustXNG merges results from independent search providers into one ranked list, t
 
 Requires Rust 1.89 or newer and a C build toolchain when you build from source.
 
-**1. Install.** Download a release binary for Linux, macOS or Windows from the [releases page](https://github.com/RustXNG/RustXNG/releases), or use Cargo:
+**1. Install.** Download a release binary for Linux, macOS or Windows from the [releases page](https://github.com/RustXNG/RustXNG/releases), or install from [crates.io](https://crates.io/crates/rustxng) with Cargo.
 
-<!-- x-release-please-start-version -->
 ```bash
-cargo install --git https://github.com/RustXNG/RustXNG.git --tag v0.70.1 --locked
+cargo install rustxng --locked
 ```
-<!-- x-release-please-end -->
 
 Verify the SHA-256 sidecar next to any downloaded asset before running it.
 
 **2. Or run the container.**
 
+The [official image](https://github.com/orgs/RustXNG/packages/container/package/rustxng) supports Linux on AMD64 and ARM64. Use `latest` to follow stable releases.
+
+<!-- x-release-please-start-version -->
 ```bash
 docker run --rm -p 127.0.0.1:29483:29483 \
-  -e SEARXNG_PORT=29483 ghcr.io/rustxng/rustxng:latest \
+  -e SEARXNG_PORT=29483 ghcr.io/rustxng/rustxng:0.70.1 \
   --bind 0.0.0.0 --port 29483
 ```
+<!-- x-release-please-end -->
 
 **3. Start and verify.**
 

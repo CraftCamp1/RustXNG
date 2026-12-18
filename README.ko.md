@@ -30,23 +30,25 @@ RustXNG는 여러 검색 제공자의 결과를 하나의 순위 목록으로 �
 
 소스에서 빌드하려면 Rust 1.89 이상과 C 빌드 도구가 필요합니다.
 
-**1. 설치.** [Releases](https://github.com/RustXNG/RustXNG/releases)에서 Linux, macOS, Windows용 바이너리를 받거나 Cargo를 사용합니다.
+**1. 설치.** [Releases](https://github.com/RustXNG/RustXNG/releases)에서 Linux, macOS, Windows용 바이너리를 받거나 Cargo로 [crates.io](https://crates.io/crates/rustxng)에서 설치합니다.
 
-<!-- x-release-please-start-version -->
 ```bash
-cargo install --git https://github.com/RustXNG/RustXNG.git --tag v0.70.1 --locked
+cargo install rustxng --locked
 ```
-<!-- x-release-please-end -->
 
 내려받은 파일은 실행 전에 함께 배포된 SHA-256 체크섬과 대조하세요.
 
 **2. 컨테이너로 실행하는 경우.**
 
+[공식 이미지](https://github.com/orgs/RustXNG/packages/container/package/rustxng)는 Linux AMD64와 ARM64를 지원합니다. 최신 안정 버전을 사용하려면 `latest` 태그를 지정하세요.
+
+<!-- x-release-please-start-version -->
 ```bash
 docker run --rm -p 127.0.0.1:29483:29483 \
-  -e SEARXNG_PORT=29483 ghcr.io/rustxng/rustxng:latest \
+  -e SEARXNG_PORT=29483 ghcr.io/rustxng/rustxng:0.70.1 \
   --bind 0.0.0.0 --port 29483
 ```
+<!-- x-release-please-end -->
 
 **3. 시작하고 확인하기.**
 

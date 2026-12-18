@@ -30,23 +30,25 @@ RustXNGは複数の検索サービスの結果を1つの順位リストに統合
 
 ソースからビルドする場合はRust 1.89以降とCのビルド環境が必要です。
 
-**1. 導入。** [Releases](https://github.com/RustXNG/RustXNG/releases)からLinux、macOS、Windows向けのバイナリを入手するか、Cargoを使います。
+**1. 導入。** [Releases](https://github.com/RustXNG/RustXNG/releases)からLinux、macOS、Windows向けのバイナリを入手するか、Cargoで[crates.io](https://crates.io/crates/rustxng)からインストールします。
 
-<!-- x-release-please-start-version -->
 ```bash
-cargo install --git https://github.com/RustXNG/RustXNG.git --tag v0.70.1 --locked
+cargo install rustxng --locked
 ```
-<!-- x-release-please-end -->
 
 ダウンロードしたファイルは、実行前に同じ場所に公開されているSHA-256チェックサムと照合してください。
 
 **2. コンテナで起動する場合。**
 
+[公式イメージ](https://github.com/orgs/RustXNG/packages/container/package/rustxng)はLinuxのAMD64とARM64に対応しています。最新の安定版を使う場合はタグに`latest`を指定します。
+
+<!-- x-release-please-start-version -->
 ```bash
 docker run --rm -p 127.0.0.1:29483:29483 \
-  -e SEARXNG_PORT=29483 ghcr.io/rustxng/rustxng:latest \
+  -e SEARXNG_PORT=29483 ghcr.io/rustxng/rustxng:0.70.1 \
   --bind 0.0.0.0 --port 29483
 ```
+<!-- x-release-please-end -->
 
 **3. 起動と確認。**
 
