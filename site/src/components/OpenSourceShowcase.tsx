@@ -1,0 +1,420 @@
+import { useState } from 'react';
+import { Check, Copy } from 'lucide-react';
+
+export type SiteLang = 'ja' | 'en';
+
+interface OpenSourceShowcaseProps {
+  lang: SiteLang;
+}
+
+type StageId = 'search' | 'scrape' | 'mcp';
+type InstallId = 'cargo' | 'docker' | 'mcp';
+
+const TERMINAL_DEMOS: {
+  id: StageId;
+  tab: string;
+  captionJa: string;
+  captionEn: string;
+  command: string;
+  output: string;
+}[] = [
+  {
+    id: 'search',
+    tab: 'GET /search',
+    captionJa:
+      '公開 API・RSS・ローカル Tantivy 索引を並列に引き、URL 正規化と重複排除を行った JSON を返します。',
+    captionEn:
+      'Queries documented APIs, RSS feeds, and local Tantivy indexes in parallel and returns deduplicated JSON.',
+    command: `curl -sG http://127.0.0.1:29483/search --data-urlencode 'q=tokio runtime' -d format=json | jq '.results[:3]'`,
+    output: `[
+  {
+    "title": "Tutorial | Tokio — An asynchronous Rust runtime",
+    "url": "https://tokio.rs/tokio/tutorial",
+    "engines": ["github", "crates.io", "wikipedia"],
+    "score": 11.48
+  },
+  {
+    "title": "tokio::task::spawn — API Documentation",
+    "url": "https://docs.rs/tokio/latest/tokio/task/fn.spawn.html",
+    "engines": ["crates.io", "github"],
+    "score": 9.84
+  },
+  {
+    "title": "Asynchronous Programming in Rust",
+    "url": "https://rust-lang.github.io/async-book/",
+    "engines": ["github", "local_tantivy"],
+    "score": 8.41
+  }
+]`,
+  },
+  {
+    id: 'scrape',
+    tab: 'GET /scrape',
+    captionJa:
+      'robots.txt と全リダイレクト先の公開 IP を検証し、本文 Markdown・リンク・SHA-256 を抽出します。',
+    captionEn:
+      'Verifies robots.txt and public IPs across redirects, returning clean Markdown, links, and SHA-256.',
+    command: `curl -sG http://127.0.0.1:29483/scrape --data-urlencode 'url=https://tokio.rs/tokio/tutorial' -d formats=markdown`,
+    output: `status: ok (50 ms) · robots.txt: allowed · ip: public
+sha256: 25ddf291c8f04a1e7b93c4128aa40ef2
+
+# Hello Tokio
+
+Tokio is an asynchronous runtime for the Rust programming language.
+It provides the building blocks needed for writing networking applications.
+
+    let handle = tokio::spawn(async move {
+        process(socket).await;
+    });`,
+  },
+  {
+    id: 'mcp',
+    tab: 'rustxng mcp',
+    captionJa:
+      '読み取り専用の search / read_page / scrape_page を stdio または HTTP（POST /mcp）で提供します。',
+    captionEn:
+      'Exposes read-only search, read_page, and scrape_page tools over stdio or Streamable HTTP (POST /mcp).',
+    command: `rustxng mcp --profile standard`,
+    output: `mcp server ready (stdio · profile=standard · read-only)
+tools: search, read_page, scrape_page
+
+-> call search { q: "tokio task spawn", max_results: 5 }
+<- 5 results (snippets <= 500 chars)
+
+-> call read_page { url: "https://tokio.rs/tokio/tutorial/spawning", max_tokens: 4000 }
+<- 3 passages · tokens: 1,180 / 4,000 (cl100k_base) · next_offset: 4000`,
+  },
+];
+
+const INSTALL_TABS: { id: InstallId; label: string; cmd: string }[] = [
+  {
+    id: 'cargo',
+    label: 'Cargo',
+    cmd: `cargo install rustxng --locked
+rustxng --bind 127.0.0.1 --port 29483`,
+  },
+  {
+    id: 'docker',
+    label: 'Docker',
+    cmd: `docker run --rm -p 127.0.0.1:29483:29483 \\
+  ghcr.io/rustxng/rustxng:latest --bind 0.0.0.0 --port 29483`,
+  },
+  {
+    id: 'mcp',
+    label: 'MCP',
+    cmd: `rustxng mcp --profile standard`,
+  },
+];
+
+export function OpenSourceShowcase({ lang }: OpenSourceShowcaseProps) {
+  const [stage, setStage] = useState<StageId>('search');
+  const [installId, setInstallId] = useState<InstallId>('cargo');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const activeDemo =
+    TERMINAL_DEMOS.find((t) => t.id === stage) ?? TERMINAL_DEMOS[0];
+  const activeInstall =
+    INSTALL_TABS.find((t) => t.id === installId) ?? INSTALL_TABS[0];
+
+  const copyText = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(null), 1500);
+    } catch {
+      // Clipboard unavailable.
+    }
+  };
+
+  return (
+    <>
+      {/* Band 2: Single authentic dark terminal window */}
+      <section id="overview" className="border-t hairline py-24 sm:py-32">
+        <div className="mx-auto max-w-[1040px] px-6 sm:px-8">
+          <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+            <div>
+              <h2 className="text-[24px] font-bold tracking-[-0.025em] text-[var(--ink)] sm:text-[30px]">
+                {lang === 'ja'
+                  ? '検索・本文抽出・MCP の動作例'
+                  : 'Search, extraction, and MCP'}
+              </h2>
+              <p className="mt-2.5 max-w-[58ch] text-[14px] leading-[1.8] text-[var(--ink-secondary)]">
+                {lang === 'ja' ? activeDemo.captionJa : activeDemo.captionEn}
+              </p>
+            </div>
+          </div>
+
+          {/* Unified terminal frame (no nested SaaS cards) */}
+          <div className="os-panel mt-8 overflow-hidden rounded-xl">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b hairline bg-[var(--surface)] px-4 py-2.5">
+              <div className="flex items-center gap-1" role="tablist">
+                {TERMINAL_DEMOS.map((item) => {
+                  const selected = item.id === stage;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      onClick={() => setStage(item.id)}
+                      className="font-mono-tech cursor-pointer rounded-md px-3 py-1.5 text-[12px] transition-colors"
+                      style={{
+                        backgroundColor: selected
+                          ? 'var(--bg)'
+                          : 'transparent',
+                        color: selected ? 'var(--ink)' : 'var(--ink-muted)',
+                      }}
+                    >
+                      {item.tab}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                onClick={() =>
+                  copyText(`stage-${activeDemo.id}`, activeDemo.command)
+                }
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-[12px] text-[var(--ink-muted)] transition-colors hover:text-[var(--ink)]"
+              >
+                {copiedKey === `stage-${activeDemo.id}` ? (
+                  <Check
+                    className="h-3.5 w-3.5"
+                    style={{ color: 'var(--ok)' }}
+                  />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {copiedKey === `stage-${activeDemo.id}`
+                    ? lang === 'ja'
+                      ? 'コピー済'
+                      : 'Copied'
+                    : lang === 'ja'
+                      ? 'コマンドをコピー'
+                      : 'Copy command'}
+                </span>
+              </button>
+            </div>
+
+            <div className="bg-[var(--bg)] p-5 sm:p-7">
+              <div className="font-mono-tech overflow-x-auto text-[12.5px] leading-[1.85]">
+                <div className="text-[var(--ink)]">
+                  <span className="mr-2.5 select-none text-[var(--accent-bright)]">
+                    $
+                  </span>
+                  {activeDemo.command}
+                </div>
+                <pre className="m-0 mt-5 border-t hairline pt-5 text-[12px] leading-[1.85] text-[var(--ink-secondary)]">
+                  {activeDemo.output}
+                </pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Specifications and API surface */}
+      <section id="profiles" className="border-t hairline py-24 sm:py-32">
+        <div className="mx-auto max-w-[1040px] px-6 sm:px-8">
+          <div className="grid gap-10 border-b hairline pb-14 md:grid-cols-3 md:gap-8">
+            <div>
+              <h3 className="text-[15px] font-bold text-[var(--ink)]">
+                {lang === 'ja' ? '単一バイナリ' : 'Single binary'}
+              </h3>
+              <p className="mt-2 mb-0 text-[13.5px] leading-[1.8] text-[var(--ink-secondary)]">
+                {lang === 'ja'
+                  ? '外部 DB 不要で起動。ローカル Tantivy 索引も利用できます。'
+                  : 'Runs with no external DB. Optional local Tantivy indexing.'}
+              </p>
+            </div>
+            <div>
+              <h3 className="text-[15px] font-bold text-[var(--ink)]">
+                {lang === 'ja' ? '既定でローカル完結' : 'Local by default'}
+              </h3>
+              <p className="mt-2 mb-0 text-[13.5px] leading-[1.8] text-[var(--ink-secondary)]">
+                {lang === 'ja'
+                  ? '127.0.0.1 待受・テレメトリなし。公開 IP と robots.txt を検証。'
+                  : 'Loopback bind, zero telemetry, public-IP and robots.txt checks.'}
+              </p>
+            </div>
+            <div>
+              <h3 className="text-[15px] font-bold text-[var(--ink)]">
+                {lang === 'ja' ? 'UI・HTTP・MCP' : 'UI, HTTP & MCP'}
+              </h3>
+              <p className="mt-2 mb-0 text-[13.5px] leading-[1.8] text-[var(--ink-secondary)]">
+                {lang === 'ja'
+                  ? 'ブラウザ検索 UI、HTTP API、読み取り専用 MCP を 1 プロセスで提供。'
+                  : 'Web UI, HTTP endpoints, and read-only MCP from one process.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-14 grid gap-14 lg:grid-cols-12 lg:gap-12">
+            {/* Profiles */}
+            <div className="lg:col-span-5">
+              <h2 className="text-[20px] font-bold tracking-[-0.02em] text-[var(--ink)]">
+                {lang === 'ja' ? 'プロファイル' : 'Profiles'}
+              </h2>
+
+              <div className="mt-5 divide-y divide-[var(--rule)] border-t hairline">
+                {[
+                  {
+                    name: 'Standard',
+                    flag: '既定',
+                    flagEn: 'default',
+                    descJa: 'API キー不要の 35 公開 API・RSS・ローカル索引',
+                    descEn: '35 keyless APIs, RSS feeds, and local indexes',
+                  },
+                  {
+                    name: 'Clean',
+                    flag: '--profile clean',
+                    flagEn: '--profile clean',
+                    descJa: 'ローカル索引と Wikipedia のみ（外部通信なし）',
+                    descEn: 'Local crawl and Wikipedia indexes only',
+                  },
+                  {
+                    name: 'Full',
+                    flag: '--profile full',
+                    flagEn: '--profile full',
+                    descJa: '追加プロバイダ・Exa Search を有効化',
+                    descEn: 'Adds opt-in providers and Exa Search',
+                  },
+                ].map((p) => (
+                  <div key={p.name} className="py-4">
+                    <div className="flex items-baseline justify-between gap-3">
+                      <span className="text-[14.5px] font-bold text-[var(--ink)]">
+                        {p.name}
+                      </span>
+                      <code className="font-mono-tech text-[12px] text-[var(--ink-muted)]">
+                        {lang === 'ja' ? p.flag : p.flagEn}
+                      </code>
+                    </div>
+                    <p className="mt-1 mb-0 text-[13.5px] leading-[1.7] text-[var(--ink-secondary)]">
+                      {lang === 'ja' ? p.descJa : p.descEn}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* HTTP API & MCP */}
+            <div id="api" className="lg:col-span-7">
+              <h2 className="text-[20px] font-bold tracking-[-0.02em] text-[var(--ink)]">
+                HTTP API / MCP
+              </h2>
+
+              <div className="mt-5 divide-y divide-[var(--rule)] border-t hairline">
+                {[
+                  [
+                    'GET /search',
+                    lang === 'ja'
+                      ? '複数検索元の並列統合（JSON / CSV / RSS / HTML）'
+                      : 'Merged search (JSON / CSV / RSS / HTML)',
+                  ],
+                  [
+                    'GET /scrape',
+                    lang === 'ja'
+                      ? '本文 Markdown・リンク・SHA-256 抽出'
+                      : 'Markdown, links, and SHA-256 extraction',
+                  ],
+                  [
+                    'GET /crawl · /map',
+                    lang === 'ja'
+                      ? '上限付きクロール・URL 列挙'
+                      : 'Bounded crawl and URL discovery',
+                  ],
+                  [
+                    'GET /extract',
+                    lang === 'ja'
+                      ? 'JSON-LD・テーブル等の構造抽出'
+                      : 'JSON-LD and table extraction',
+                  ],
+                  [
+                    'POST /mcp',
+                    lang === 'ja'
+                      ? '読み取り専用 MCP（stdio / HTTP）'
+                      : 'Read-only MCP (stdio & HTTP)',
+                  ],
+                ].map(([ep, desc]) => (
+                  <div
+                    key={ep}
+                    className="flex flex-col gap-1 py-4 sm:flex-row sm:items-baseline sm:justify-between sm:gap-6"
+                  >
+                    <code className="font-mono-tech shrink-0 text-[13px] text-[var(--ink)]">
+                      {ep}
+                    </code>
+                    <span className="text-[13.5px] text-[var(--ink-secondary)]">
+                      {desc}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Band 4: Crisp dark install */}
+      <section id="install" className="border-t hairline py-24 sm:py-32">
+        <div className="mx-auto max-w-[760px] px-6 sm:px-8">
+          <h2 className="text-[24px] font-bold tracking-[-0.025em] text-[var(--ink)] sm:text-[30px]">
+            {lang === 'ja' ? 'インストール・起動コマンド' : 'Install and run'}
+          </h2>
+
+          <div className="os-panel mt-8 overflow-hidden rounded-xl">
+            <div className="flex items-center justify-between border-b hairline bg-[var(--surface)] px-4 py-2.5">
+              <div className="flex items-center gap-1">
+                {INSTALL_TABS.map((t) => {
+                  const active = t.id === installId;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setInstallId(t.id)}
+                      className="font-mono-tech cursor-pointer rounded-md px-3 py-1.5 text-[12px] transition-colors"
+                      style={{
+                        backgroundColor: active ? 'var(--bg)' : 'transparent',
+                        color: active ? 'var(--ink)' : 'var(--ink-muted)',
+                      }}
+                    >
+                      {t.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                onClick={() =>
+                  copyText(`install-${activeInstall.id}`, activeInstall.cmd)
+                }
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-[12px] text-[var(--ink-muted)] transition-colors hover:text-[var(--ink)]"
+              >
+                {copiedKey === `install-${activeInstall.id}` ? (
+                  <Check className="h-3.5 w-3.5" style={{ color: 'var(--ok)' }} />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {copiedKey === `install-${activeInstall.id}`
+                    ? lang === 'ja'
+                      ? 'コピー済'
+                      : 'Copied'
+                    : lang === 'ja'
+                      ? 'コピー'
+                      : 'Copy'}
+                </span>
+              </button>
+            </div>
+
+            <pre className="font-mono-tech m-0 overflow-x-auto bg-[var(--bg)] p-6 text-[13px] leading-[1.9] text-[var(--ink)]">
+              {activeInstall.cmd}
+            </pre>
+          </div>
+        </div>
+      </section>
+    </>
+  );
+}
