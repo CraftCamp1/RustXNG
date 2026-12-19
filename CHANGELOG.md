@@ -3,6 +3,18 @@
 
 このファイルの形式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に従います。バージョニング方針は本文末尾の「セマンティックバージョニング」を参照してください。
 
+## [0.95.0](https://github.com/RustXNG/RustXNG/compare/v0.90.0...v0.95.0) (2026-12-19)
+
+### Stability & Hardening
+
+* **Hardened PostgreSQL, MySQL, SQLite & MongoDB engines:** Replaced the blocking `postgres` crate with async `tokio-postgres` under a single hard connect-plus-query timeout (closing silent sockets and releasing permits immediately on expiry), merged MySQL `MAX_EXECUTION_TIME` cleanly into existing optimizer hint blocks, rounded keepalive timers to whole seconds, and bounded concurrent offline DB queries per engine.
+* **Request-body timeouts & clean template overrides:** Enforced a 15-second request-body read deadline answering stalled bodies with `408` (JSON error envelope when requested) without wrapping response streams, and rendered per-request `theme` and `autocomplete` overrides directly via Askama template fields instead of post-render HTML string rewriting.
+* **Index lock resilience & cross-platform CI stability:** Added 300 ms retry window on local index writer locks to absorb brief fork-inherited descriptor overlap, relaxed the slow-runner research timeout bound on macOS, and tolerated asynchronous session eviction on duplicate HTTP `DELETE /mcp` requests on Windows.
+
+### Performance & Cleanup
+
+* **Removed unused `/favicon_proxy` route and deduplicated helpers:** Deleted the unused `src/web/favicons.rs` module and `/favicon_proxy` route, eliminated O(N) cache lock scans in favor of O(1) structures, shared capped HTTP body readers, and consolidated 69 duplicate `is_http_url` helpers, 4 `humanize_bytes` copies, and per-module hex encoders into `crate::engine::util` and crate-wide `hex_encode`.
+
 ## [0.90.0](https://github.com/RustXNG/RustXNG/compare/v0.80.0...v0.90.0) (2026-12-19)
 
 ### Performance & Cleanup

@@ -28,7 +28,7 @@ from .types import (
     SuspendedEngine,
 )
 
-__version__ = "0.90.0"  # x-release-please-version
+__version__ = "0.95.0"  # x-release-please-version
 
 __all__ = [
     "DEFAULT_BASE_URL",

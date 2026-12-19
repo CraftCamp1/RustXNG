@@ -148,7 +148,7 @@
       ],
       "access_scope": "conditional_api",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "d078a307a957475c1ab665076b866824c17718a47ea19de335ad4a2354c7533c"
+      "source_sha256": "faa0ba8f74b1668e5cd7181427a9394faa07f954abf84bd1e1600d280f433ab2"
     },
     "mwmbl": {
       "request_url": "https://api.mwmbl.org/api/v2/search/",
@@ -315,7 +315,7 @@
       ],
       "access_scope": "documented_api_with_conditions",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "17035ec44c5483cad32fcea974a396f5aef5ac1f5a70189a441a6c58fc3aec1d"
+      "source_sha256": "78e19b9b5e326db750a6c17c4c84fe540dfa4b57962fe0064d92765b97243d28"
     },
     "github": {
       "request_url": "https://api.github.com/search/repositories",
@@ -419,7 +419,7 @@
       ],
       "access_scope": "documented_api_with_rate_limit",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "4adf3998511bdef4ad1e823c97461df96f772a3f507d0d2bbe578568444f8b68"
+      "source_sha256": "e8377f619b0d5ebacd6273413f7358df5b35a12fc5b3a3fa57cb1a76d9a1a1f1"
     },
     "crossref": {
       "request_url": "https://api.crossref.org/works",
@@ -437,7 +437,7 @@
       ],
       "access_scope": "documented_api_polite_pool",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "ae4fb658a6b0efdf1ec3fcf2c17a629661935ca67f74059caa14a10378dc09e2"
+      "source_sha256": "1001a9b3416f4220811d943d7eddcb708d8c8bacb031c271e5559bcf5747f8f5"
     },
     "cinii": {
       "request_url": "https://cir.nii.ac.jp/opensearch/all",
@@ -472,7 +472,7 @@
       ],
       "access_scope": "documented_api_with_rate_limits",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "a120029ef6873d1cf1d9f40ae32ae9f0d0b5c655716a4c3fe8528009a15546c1"
+      "source_sha256": "d0d5c0a1a506b79987dab5800d0babb882a51c4cffb9eeb2ba7a428235daf9c7"
     },
     "core": {
       "request_url": "https://api.core.ac.uk/v3/search/works/",
@@ -565,7 +565,7 @@
       ],
       "access_scope": "public_instance_best_effort",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "c1ff66c52b9ece8e96d334b9a16cedd6eacdf494b4b987cbecdf006be43551d5",
+      "source_sha256": "7490fb60ba8bae202f11a69c2346810f3ee634430306275cea63168d128f2097",
       "review_log": [
         {
           "date": "2026-11-21",
@@ -592,7 +592,7 @@
       ],
       "access_scope": "documented_api_low_anonymous_tier",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "cf197a3e67e4b7f0970e1a4e4286b25a884329b8c09ac77390a73f435ff6862a"
+      "source_sha256": "053abf7424fc9c86b714edf9c6d0e65046713f50fd90650ba35d6b3596c3869b"
     },
     "dailymotion": {
       "request_url": "https://api.dailymotion.com/videos",
@@ -610,7 +610,7 @@
       ],
       "access_scope": "documented_api_with_rate_limits",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "2847ab7a0266d60dc6779811c9fc7cdf52951b3bd56c7efb8cd33ea5fbf9782f"
+      "source_sha256": "0f12b3cdc251dfd8f42ab0c010fa54314f7d2c30f79caf9979d4041296fdfbb0"
     },
     "deezer": {
       "request_url": "https://api.deezer.com/search",
@@ -710,7 +710,7 @@
       ],
       "access_scope": "documented_api_with_rate_limit",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "cffbb3eade3e0d1880407686f0d78557543d09b004bdcf7a7ac94bf04d44b3f7"
+      "source_sha256": "c0e6007a57e9115b4e1d0dc83a6abd16012ca8db1e1ba92e81fe883d653056cd"
     },
     "apple_app_store": {
       "request_url": "https://itunes.apple.com/search (iTunes Search API)",
@@ -781,7 +781,7 @@
       ],
       "access_scope": "documented_api_with_rate_limits",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "fc3a8e6e652a33512b25f2d3d705a0007527b0c7b3ab883474cb9a1c38648f69"
+      "source_sha256": "ffb7e8eda990ce33d16b13f05c241afc6aab64eaaf060295c0f1a3ea4e854d2d"
     },
     "github_code": {
       "request_url": "https://api.github.com/search/code",

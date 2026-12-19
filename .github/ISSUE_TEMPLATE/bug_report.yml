@@ -13,7 +13,7 @@ body:
     attributes:
       label: "Version / commit / バージョン・コミット"
       description: "Release tag, or the output of `git rev-parse --short HEAD` / リリースタグ、または `git rev-parse --short HEAD` の出力"
-      placeholder: "v0.90.0 / a71ac6f"
+      placeholder: "v0.95.0 / a71ac6f"
     validations:
       required: true
   - type: textarea
