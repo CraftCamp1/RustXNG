@@ -16,6 +16,8 @@ use reqwest::header::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::network::{CappedReadError, read_capped_body};
+
 /// Default cap on one decoded response body, or on one whole event stream.
 pub const DEFAULT_MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 /// Cap on one server-sent event, including its unfinished line.
@@ -272,14 +274,12 @@ impl RustXngClient {
     /// Reads a body, giving up once it exceeds the configured cap.
     async fn read_body(&self, mut response: reqwest::Response) -> Result<Vec<u8>, ClientError> {
         let limit = self.max_response_bytes;
-        let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await? {
-            if chunk.len() > limit - body.len() {
-                return Err(ClientError::ResponseTooLarge { limit });
-            }
-            body.extend_from_slice(&chunk);
-        }
-        Ok(body)
+        read_capped_body(&mut response, limit)
+            .await
+            .map_err(|error| match error {
+                CappedReadError::Transport(error) => ClientError::Http(error),
+                CappedReadError::TooLarge => ClientError::ResponseTooLarge { limit },
+            })
     }
 
     /// Reads and parses a body that must declare a JSON media type.

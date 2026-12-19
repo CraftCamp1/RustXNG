@@ -3,7 +3,7 @@
 //! Upstream configuration equivalents are `cache.ttl` (default 300 s) and
 //! `cache.max_bytes` (default 8 MB); the cache is a bounded LRU with a TTL.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -57,15 +57,65 @@ struct Entry {
     stored: Instant,
     response: CachedResponse,
     size: usize,
+    older: Option<CacheKey>,
+    newer: Option<CacheKey>,
 }
 
 #[derive(Default)]
 struct Inner {
     entries: HashMap<CacheKey, Entry>,
-    /// Eviction order, least recently used first; keys are shared with the
-    /// map so a lookup promotes in place.
-    order: VecDeque<CacheKey>,
+    oldest: Option<CacheKey>,
+    newest: Option<CacheKey>,
     bytes: usize,
+}
+
+impl Inner {
+    fn unlink(&mut self, older: Option<CacheKey>, newer: Option<CacheKey>) {
+        if let Some(key) = &older {
+            self.entries.get_mut(key).unwrap().newer = newer.clone();
+        } else {
+            self.oldest = newer.clone();
+        }
+        if let Some(key) = newer {
+            self.entries.get_mut(&key).unwrap().older = older;
+        } else {
+            self.newest = older;
+        }
+    }
+
+    fn link_newest(&mut self, key: &CacheKey) -> Option<CacheKey> {
+        let previous = self.newest.replace(Arc::clone(key));
+        if let Some(previous) = &previous {
+            self.entries.get_mut(previous).unwrap().newer = Some(Arc::clone(key));
+        } else {
+            self.oldest = Some(Arc::clone(key));
+        }
+        previous
+    }
+
+    fn lookup(&mut self, key: &str, ttl: Option<Duration>) -> Option<CachedResponse> {
+        let (key, entry) = self.entries.get_key_value(key)?;
+        if ttl.is_some_and(|ttl| entry.stored.elapsed() > ttl) {
+            return None;
+        }
+        let response = entry.response.clone();
+        if entry.newer.is_some() {
+            let key = Arc::clone(key);
+            self.unlink(entry.older.clone(), entry.newer.clone());
+            let older = self.link_newest(&key);
+            let entry = self.entries.get_mut(&key).unwrap();
+            entry.older = older;
+            entry.newer = None;
+        }
+        Some(response)
+    }
+
+    fn remove(&mut self, key: &str) {
+        if let Some(entry) = self.entries.remove(key) {
+            self.unlink(entry.older, entry.newer);
+            self.bytes -= entry.size;
+        }
+    }
 }
 
 /// A TTL + LRU cache for engine responses.
@@ -107,53 +157,24 @@ impl ResponseCache {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Move one key to the back of the eviction queue: a used entry is the
-    /// least likely candidate to evict.
-    fn promote_locked(inner: &mut Inner, key: &CacheKey) {
-        inner
-            .order
-            .retain(|candidate| candidate.as_ref() != key.as_ref());
-        inner.order.push_back(Arc::clone(key));
-    }
-
     /// Return a fresh entry. An expired entry counts as a miss but stays
     /// stored so `get_with_stale` can revalidate it with the origin.
     pub fn get(&self, key: &str) -> Option<CachedResponse> {
-        let mut inner = self.lock();
-        let hit = inner
-            .entries
-            .get_key_value(key)
-            .filter(|(_, entry)| entry.stored.elapsed() <= self.ttl)
-            .map(|(key, entry)| (Arc::clone(key), entry.response.clone()));
-        match hit {
-            Some((key, response)) => {
-                Self::promote_locked(&mut inner, &key);
-                self.hit.fetch_add(1, Ordering::Relaxed);
-                Some(response)
-            }
-            None => {
-                self.miss.fetch_add(1, Ordering::Relaxed);
-                None
-            }
-        }
+        let response = self.lock().lookup(key, Some(self.ttl));
+        let counter = if response.is_some() {
+            &self.hit
+        } else {
+            &self.miss
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+        response
     }
 
     /// Return the entry even when its TTL elapsed, for conditional
     /// revalidation. Counters stay untouched; callers decide how a stale
     /// lookup is counted.
     pub fn get_with_stale(&self, key: &str) -> Option<CachedResponse> {
-        let mut inner = self.lock();
-        let hit = inner
-            .entries
-            .get_key_value(key)
-            .map(|(key, entry)| (Arc::clone(key), entry.response.clone()));
-        match hit {
-            Some((key, response)) => {
-                Self::promote_locked(&mut inner, &key);
-                Some(response)
-            }
-            None => None,
-        }
+        self.lock().lookup(key, None)
     }
 
     /// Extend the TTL of an existing entry after a 304 revalidation.
@@ -173,50 +194,38 @@ impl ResponseCache {
         let size = response.cache_bytes()
             + key.len()
             + std::mem::size_of::<Entry>()
-            + 3 * std::mem::size_of::<CacheKey>();
+            + std::mem::size_of::<CacheKey>();
         if size > self.max_bytes {
             self.error.fetch_add(1, Ordering::Relaxed);
             return;
         }
-        let mut inner = self.lock();
-        Self::remove_locked(&mut inner, key);
         let key: CacheKey = Arc::from(key);
+        let mut inner = self.lock();
+        inner.remove(&key);
+        while inner.bytes > self.max_bytes - size {
+            let oldest = inner.oldest.clone().unwrap();
+            inner.remove(&oldest);
+        }
+        let older = inner.link_newest(&key);
         inner.bytes += size;
         inner.entries.insert(
-            Arc::clone(&key),
+            key,
             Entry {
                 stored: Instant::now(),
                 response,
                 size,
+                older,
+                newer: None,
             },
         );
-        inner.order.push_back(key);
-        self.evict_locked(&mut inner);
-    }
-
-    fn remove_locked(inner: &mut Inner, key: &str) {
-        if let Some(entry) = inner.entries.remove(key) {
-            inner.bytes = inner.bytes.saturating_sub(entry.size);
-            inner.order.retain(|candidate| candidate.as_ref() != key);
-        }
-    }
-
-    fn evict_locked(&self, inner: &mut Inner) {
-        while inner.bytes > self.max_bytes {
-            let Some(key) = inner.order.pop_front() else {
-                break;
-            };
-            if let Some(entry) = inner.entries.remove(key.as_ref()) {
-                inner.bytes = inner.bytes.saturating_sub(entry.size);
-            }
-        }
     }
 
     /// Drop every entry (used by tests and `/stats`).
     pub fn clear(&self) {
         let mut inner = self.lock();
         inner.entries.clear();
-        inner.order.clear();
+        inner.oldest = None;
+        inner.newest = None;
         inner.bytes = 0;
     }
 
@@ -247,6 +256,12 @@ mod tests {
         }
     }
 
+    fn single_entry_bytes() -> usize {
+        let cache = ResponseCache::default();
+        cache.set("a", response("x"));
+        cache.stats().bytes
+    }
+
     #[test]
     fn stored_responses_are_returned() {
         let cache = ResponseCache::default();
@@ -264,11 +279,22 @@ mod tests {
     }
 
     #[test]
-    fn entries_expire_after_the_ttl() {
-        let cache = ResponseCache::new(Duration::from_millis(0), 1024);
-        cache.set("key", response("x"));
-        std::thread::sleep(Duration::from_millis(2));
-        assert!(cache.get("key").is_none());
+    fn expired_misses_do_not_promote_but_stale_lookups_do() {
+        let ttl = Duration::from_secs(60);
+        let cache = ResponseCache::new(ttl, 2 * single_entry_bytes());
+        for key in ["a", "b"] {
+            cache.set(key, response("x"));
+            cache.lock().entries.get_mut(key).unwrap().stored -= ttl + Duration::from_secs(1);
+        }
+        assert!(cache.get("a").is_none());
+        cache.set("c", response("x"));
+        assert!(cache.get_with_stale("a").is_none());
+        assert!(cache.get_with_stale("b").is_some());
+        cache.set("d", response("x"));
+        assert!(cache.get_with_stale("c").is_none());
+        assert_eq!((cache.stats().hit, cache.stats().miss), (0, 1));
+        assert!(cache.refresh("b"));
+        assert!(cache.get("b").is_some());
     }
 
     #[test]
@@ -281,16 +307,59 @@ mod tests {
     }
 
     #[test]
-    fn hits_promote_the_entry_to_the_back_of_the_eviction_queue() {
-        let cache = ResponseCache::new(Duration::from_secs(60), 1024);
+    fn promotions_and_replacements_preserve_exact_eviction_order() {
+        let budget = 4 * single_entry_bytes();
+        let cache = ResponseCache::new(Duration::from_secs(60), budget);
         for key in ["a", "b", "c", "d"] {
-            cache.set(key, response(&"x".repeat(64)));
+            cache.set(key, response("x"));
         }
-        // Touch "a": with a real LRU the next eviction drops "b", not "a".
-        assert!(cache.get("a").is_some());
-        cache.set("e", response(&"x".repeat(64)));
-        assert!(cache.get("a").is_some(), "the used entry must survive");
-        assert!(cache.get("b").is_none(), "the unused entry must go first");
+        for _ in 0..100 {
+            for key in ["c", "a", "a"] {
+                assert!(cache.get(key).is_some());
+            }
+        }
+        cache.set("c", response("y"));
+        for (key, evicted) in [("e", "b"), ("f", "d"), ("g", "a")] {
+            cache.set(key, response("x"));
+            assert!(cache.get(evicted).is_none());
+            assert_eq!(cache.stats().entries, 4);
+            assert_eq!(cache.stats().bytes, budget);
+        }
+        assert_eq!(cache.get("c").unwrap().body.as_slice(), b"y");
+    }
+
+    #[test]
+    fn a_large_replacement_evicts_only_as_many_entries_as_needed() {
+        let size = single_entry_bytes();
+        let cache = ResponseCache::new(Duration::from_secs(60), 4 * size);
+        for key in ["a", "b", "c", "d"] {
+            cache.set(key, response("x"));
+        }
+        cache.set("d", response(&"x".repeat(2 * size + 1)));
+        assert_eq!(cache.stats().bytes, 4 * size);
+        assert_eq!(cache.stats().entries, 2);
+        assert!(cache.get("c").is_some());
+        assert!(cache.get("d").is_some());
+        cache.clear();
+        cache.set("e", response("x"));
+        assert_eq!(cache.stats().bytes, size);
+        assert!(cache.get("e").is_some());
+    }
+
+    #[test]
+    fn unique_request_churn_keeps_only_active_locks() {
+        let cache = Cache::default();
+        let active = cache.request_lock("shared");
+        for index in 0..10_000 {
+            drop(cache.request_lock(&index.to_string()));
+        }
+        assert_eq!(cache.requests.lock().unwrap().len(), 1);
+        let waiter = cache.request_lock("shared");
+        assert!(Arc::ptr_eq(&active, &waiter));
+        drop(active);
+        assert!(Arc::ptr_eq(&waiter, &cache.request_lock("shared")));
+        drop(waiter);
+        assert!(cache.requests.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -331,13 +400,32 @@ pub enum CacheBackend {
 /// Cache facade used by the network layer and the HTTP handlers.
 pub struct Cache {
     backend: CacheBackend,
-    requests: Mutex<HashMap<String, Weak<RequestLock>>>,
+    requests: Arc<RequestLocks>,
 }
 
-#[derive(Default)]
+type RequestLocks = Mutex<HashMap<CacheKey, Weak<RequestLock>>>;
+
 pub(crate) struct RequestLock {
     pub(crate) mutex: tokio::sync::Mutex<()>,
     cache_wait: Mutex<CacheWait>,
+    key: CacheKey,
+    requests: Arc<RequestLocks>,
+}
+
+impl Drop for RequestLock {
+    fn drop(&mut self) {
+        let mut requests = self
+            .requests
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        // A new caller can replace the dead weak reference before this drop acquires the lock.
+        if requests
+            .get(&self.key)
+            .is_some_and(|lock| std::ptr::eq(lock.as_ptr(), self))
+        {
+            requests.remove(&self.key);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -384,7 +472,7 @@ impl Default for Cache {
     fn default() -> Self {
         Self {
             backend: CacheBackend::Memory(ResponseCache::default()),
-            requests: Mutex::default(),
+            requests: Arc::default(),
         }
     }
 }
@@ -393,7 +481,7 @@ impl Cache {
     pub fn memory(ttl: Duration, max_bytes: usize) -> Self {
         Self {
             backend: CacheBackend::Memory(ResponseCache::new(ttl, max_bytes)),
-            requests: Mutex::default(),
+            requests: Arc::default(),
         }
     }
 
@@ -402,24 +490,27 @@ impl Cache {
     pub fn valkey(url: &str, ttl: Duration) -> Self {
         Self {
             backend: CacheBackend::Valkey(ValkeyCache::new(url, ttl)),
-            requests: Mutex::default(),
+            requests: Arc::default(),
         }
     }
 
-    /// Coordinate cache misses without serializing unrelated requests. Weak
-    /// entries do not keep completed requests alive; prune them on the next miss.
-    /// Dropping a cancelled fetch also releases its lock for the next caller.
+    /// Coordinates concurrent misses until the last caller releases the lock.
     pub(crate) fn request_lock(&self, key: &str) -> Arc<RequestLock> {
         let mut requests = self
             .requests
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        requests.retain(|_, lock| lock.strong_count() > 0);
         if let Some(lock) = requests.get(key).and_then(Weak::upgrade) {
             return lock;
         }
-        let lock = Arc::new(RequestLock::default());
-        requests.insert(key.to_owned(), Arc::downgrade(&lock));
+        let key: CacheKey = Arc::from(key);
+        let lock = Arc::new(RequestLock {
+            mutex: tokio::sync::Mutex::default(),
+            cache_wait: Mutex::default(),
+            key: Arc::clone(&key),
+            requests: Arc::clone(&self.requests),
+        });
+        requests.insert(key, Arc::downgrade(&lock));
         lock
     }
 

@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use super::ResearchSource;
 use crate::evidence::char_prefix;
+use crate::network::{CappedReadError, read_capped_body};
 use crate::query::{MAX_QUERY_CHARS, QueryUnderstanding};
 
 /// Follow-up queries one run may add after its first stage.
@@ -61,17 +62,12 @@ impl LLMClient {
             .await
             .map_err(|error| format!("llm request: {error}"))?;
         let status = response.status();
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
+        let bytes = read_capped_body(&mut response, 4 * 1024 * 1024)
             .await
-            .map_err(|error| format!("llm response: {error}"))?
-        {
-            if chunk.len() > 4 * 1024 * 1024 - bytes.len() {
-                return Err("llm response too large".to_string());
-            }
-            bytes.extend_from_slice(&chunk);
-        }
+            .map_err(|error| match error {
+                CappedReadError::Transport(error) => format!("llm response: {error}"),
+                CappedReadError::TooLarge => "llm response too large".to_string(),
+            })?;
         let payload: serde_json::Value =
             serde_json::from_slice(&bytes).map_err(|error| format!("llm response: {error}"))?;
         if !status.is_success() {

@@ -13,7 +13,7 @@ use crate::engine::state::{CircuitAdmission, CircuitState, EngineSnapshot, Engin
 use crate::engine::{EngineHandle, EngineItem, EngineRegistry, FailureKind};
 use crate::localindex::{Hit, LocalIndex};
 use crate::metrics::Metrics;
-use crate::network::Network;
+use crate::network::{CappedReadError, Network, read_capped_body};
 use crate::plugins::{PluginContext, PluginManager, UserInfo};
 use crate::query::{Query, QueryUnderstanding, SearchIntent, TimeRange};
 use crate::results::{
@@ -2104,13 +2104,12 @@ impl Searcher {
         if !status.is_success() {
             return Err(format!("embeddings http {}", status.as_u16()));
         }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
-            if chunk.len() > 16 * 1024 * 1024 - bytes.len() {
-                return Err("embeddings response too large".to_string());
-            }
-            bytes.extend_from_slice(&chunk);
-        }
+        let bytes = read_capped_body(&mut response, 16 * 1024 * 1024)
+            .await
+            .map_err(|error| match error {
+                CappedReadError::Transport(error) => error.to_string(),
+                CappedReadError::TooLarge => "embeddings response too large".to_string(),
+            })?;
         let payload: serde_json::Value =
             serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
         let mut data = payload

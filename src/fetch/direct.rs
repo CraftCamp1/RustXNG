@@ -27,6 +27,7 @@ use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 
 use super::AcceptLanguage;
 use super::cache::{CacheMetadata, CachePolicy, PageCache, ServedPage, ServedPageBody};
+use crate::network::{CappedReadError, read_capped_body};
 
 /// Decoded body bytes read from one page at most.
 pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
@@ -1838,21 +1839,18 @@ impl PageReader {
         let cache_policy = combined_policy;
         // Read at most the configured decoded bytes, whatever Content-Length says.
         let max_bytes = self.max_body_bytes;
-        let mut body = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|error| format!("the page could not be read: {error}"))?
-        {
-            let room = max_bytes.saturating_sub(body.len());
-            if chunk.len() > room {
-                return Err(format!(
-                    "page exceeds the {} decoded body limit",
-                    body_limit_label(max_bytes)
-                ));
-            }
-            body.extend_from_slice(&chunk);
-        }
+        let body =
+            read_capped_body(&mut response, max_bytes)
+                .await
+                .map_err(|error| match error {
+                    CappedReadError::Transport(error) => {
+                        format!("the page could not be read: {error}")
+                    }
+                    CappedReadError::TooLarge => format!(
+                        "page exceeds the {} decoded body limit",
+                        body_limit_label(max_bytes)
+                    ),
+                })?;
         let body_bytes = body.len();
         if body.starts_with(b"%PDF-") {
             Ok(fetched(PageBody::Pdf {

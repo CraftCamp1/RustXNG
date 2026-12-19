@@ -29,6 +29,27 @@ const USER_AGENT_VERSIONS: &[&str] = &["157.0", "156.0", "155.0", "154.0"];
 const USER_AGENT_TEMPLATE: &str =
     "Mozilla/5.0 ({os}; rv:{version}) Gecko/20100101 Firefox/{version}";
 
+#[derive(Debug)]
+pub(crate) enum CappedReadError {
+    Transport(reqwest::Error),
+    TooLarge,
+}
+
+/// Limits decoded bytes independently of the advertised content length.
+pub(crate) async fn read_capped_body(
+    response: &mut reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, CappedReadError> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(CappedReadError::Transport)? {
+        if chunk.len() > max_bytes - body.len() {
+            return Err(CappedReadError::TooLarge);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum NetworkError {
     #[error("request timed out")]
@@ -925,17 +946,15 @@ impl Network {
                     headers.insert(name.as_str().to_lowercase(), value.to_string());
                 }
             }
-            let mut body = Vec::new();
-            while let Some(chunk) = response
-                .chunk()
-                .await
-                .map_err(|error| NetworkError::Transport(error.without_url().to_string()))?
-            {
-                if chunk.len() > max_bytes - body.len() {
-                    return Err(NetworkError::TooLarge(max_bytes));
-                }
-                body.extend_from_slice(&chunk);
-            }
+            let body =
+                read_capped_body(&mut response, max_bytes)
+                    .await
+                    .map_err(|error| match error {
+                        CappedReadError::Transport(error) => {
+                            NetworkError::Transport(error.without_url().to_string())
+                        }
+                        CappedReadError::TooLarge => NetworkError::TooLarge(max_bytes),
+                    })?;
             Ok(EngineResponse {
                 status,
                 final_url,
@@ -1133,6 +1152,32 @@ fn build_user_agents() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::Bytes;
+    use futures::StreamExt;
+    use http_body_util::{BodyStream, Full, StreamBody};
+
+    fn split_response() -> reqwest::Response {
+        let first = BodyStream::new(Full::new(Bytes::from_static(b"abc")));
+        let last = BodyStream::new(Full::new(Bytes::from_static(b"d")));
+        let body = reqwest::Body::wrap(StreamBody::new(first.chain(last)));
+        axum::http::Response::new(body).into()
+    }
+
+    #[tokio::test]
+    async fn capped_read_accepts_exact_limit_across_chunks() {
+        assert_eq!(
+            read_capped_body(&mut split_response(), 4).await.unwrap(),
+            b"abcd"
+        );
+    }
+
+    #[tokio::test]
+    async fn capped_read_rejects_one_extra_byte_in_a_later_chunk() {
+        assert!(matches!(
+            read_capped_body(&mut split_response(), 3).await,
+            Err(CappedReadError::TooLarge)
+        ));
+    }
 
     fn network_for_test_engine(url: &str) -> Network {
         let mut settings = Settings::defaults();
