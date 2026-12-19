@@ -148,7 +148,7 @@ def restart_instance(binary: str, port: int, base: str, attempts: int = 40) -> N
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--base", default="http://127.0.0.1:8905")
-    parser.add_argument("--questions", default=str(ROOT / "bench" / "quality-questions.json"))
+    parser.add_argument("--questions", default=str(ROOT / "bench" / "quality-questions-100.json"))
     parser.add_argument("--params", default="", help="extra query parameters, e.g. strategy=staged")
     parser.add_argument("--timeout", type=float, default=60.0)
     parser.add_argument("--json", dest="json_path", default=None)

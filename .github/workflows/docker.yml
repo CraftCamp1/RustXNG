@@ -160,7 +160,7 @@ jobs:
           set -euo pipefail
           for arch in amd64 arm64; do
             "$SYFT" scan "registry:$IMAGE@$DIGEST" --platform "linux/$arch" \
-              --output "cyclonedx-json=$RUNNER_TEMP/image-$arch.cdx.json"
+              --output "cyclonedx-json@1.5=$RUNNER_TEMP/image-$arch.cdx.json"
           done
           jq -s --arg image "$IMAGE" --arg digest "$DIGEST" '
             def namespace($arch):

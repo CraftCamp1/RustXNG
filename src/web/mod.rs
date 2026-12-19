@@ -25,7 +25,7 @@ use std::time::Duration;
 use askama::Template;
 use axum::Router;
 use axum::body::Bytes;
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
 use serde::Serialize;
@@ -358,18 +358,6 @@ pub fn render<T: Template>(template: T) -> Response {
                 .into_response()
         }
     }
-}
-
-/// Append `Set-Cookie` headers to a response.
-pub fn with_cookies(mut response: Response, cookies: &[(String, String)]) -> Response {
-    for (name, value) in cookies {
-        if let Ok(header) =
-            HeaderValue::from_str(&format!("{name}={value}; Path=/; Max-Age=31536000"))
-        {
-            response.headers_mut().append(header::SET_COOKIE, header);
-        }
-    }
-    response
 }
 
 /// An engine as shown in the UI and the `/config` endpoint.

@@ -3,6 +3,12 @@
 
 このファイルの形式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に従います。バージョニング方針は本文末尾の「セマンティックバージョニング」を参照してください。
 
+## [1.0.0-rc.2] - 2026-12-19
+
+### Release Pipeline
+
+* **Container SBOM attestation:** Emit CycloneDX 1.5 (`cyclonedx-json@1.5`) from Syft in `.github/workflows/docker.yml` so `actions/attest-sbom` attests the multi-arch container image digest cleanly.
+
 ## [1.0.0-rc.1] - 2026-12-19
 
 ### Release Candidate
