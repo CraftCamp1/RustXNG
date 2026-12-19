@@ -352,6 +352,11 @@ impl Limiter {
         self.enabled
     }
 
+    /// Upstream's `limiter.is_installed()`: the limiter is active.
+    pub fn is_installed(&self) -> bool {
+        self.is_enabled()
+    }
+
     /// Resolve the real client IP from the direct peer and the forwarding
     /// headers, like upstream's `ProxyFix`.
     ///
@@ -484,9 +489,7 @@ impl Limiter {
         // link_token: a valid token makes the request non-suspicious.
         if let Some(token) = cookie_token(headers) {
             if self.token_is_valid(&network, &token) {
-                state
-                    .counters
-                    .remove(&CounterKey::new(&network, CounterKind::Suspicious));
+                state.forget(&CounterKey::new(&network, CounterKind::Suspicious));
                 return self.limited(&mut state, &network, now);
             }
         }
@@ -625,7 +628,8 @@ impl Limiter {
         }
     }
 
-    fn is_trusted_proxy(&self, ip: IpAddr) -> bool {
+    /// Whether `ip` may forward requests on behalf of other clients.
+    pub fn is_trusted_proxy(&self, ip: IpAddr) -> bool {
         self.trusted_proxies
             .iter()
             .any(|network| network.contains(ip))
@@ -742,6 +746,13 @@ fn bump(
 }
 
 impl LimiterState {
+    /// Drops a window; a key left in `counter_order` would be queued twice.
+    fn forget(&mut self, key: &CounterKey) {
+        if self.counters.remove(key).is_some() {
+            self.counter_order.retain(|queued| queued != key);
+        }
+    }
+
     fn cleanup(&mut self, now: Instant, rules: &Rules) {
         if self
             .last_cleanup
@@ -1200,6 +1211,35 @@ mod tests {
         let cookie = headers(&[("cookie", &format!("{TOKEN_COOKIE}={token}"))]);
         assert!(limiter.check(peer, &cookie, "html").is_allowed());
         assert_eq!(limiter.stats().challenged, 1);
+    }
+
+    #[test]
+    fn alternating_link_tokens_queue_each_window_once() {
+        let mut rules = rules();
+        rules.link_token = true;
+        rules.burst_max = 1_000;
+        rules.long_max = 1_000;
+        rules.burst_max_suspicious = 1_000;
+        rules.long_max_suspicious = 1_000;
+        let limiter = test_limiter(rules, &[]);
+        let peer = Some(ip("203.0.113.7"));
+        let cookie = limiter.token_cookie(&limiter.network(ip("203.0.113.7")));
+        let with_token = headers(&[("cookie", cookie.split(';').next().unwrap())]);
+
+        for _ in 0..20 {
+            assert!(limiter.check(peer, &HeaderMap::new(), "html").is_allowed());
+            assert!(limiter.check(peer, &with_token, "html").is_allowed());
+            let state = limiter.state();
+            assert_eq!(state.counter_order.len(), state.counters.len());
+            let distinct: std::collections::HashSet<_> = state.counter_order.iter().collect();
+            assert_eq!(distinct.len(), state.counter_order.len());
+        }
+    }
+
+    #[test]
+    fn is_installed_mirrors_is_enabled() {
+        assert!(test_limiter(rules(), &[]).is_installed());
+        assert!(!Limiter::disabled().is_installed());
     }
 
     #[test]

@@ -1,14 +1,19 @@
 //! Binary entry point: `rustxng [--profile NAME] [--config FILE] [--bind ADDRESS] [--port PORT]`.
 
-use std::io::Write as _;
-use std::net::SocketAddr;
+use std::collections::HashMap;
+use std::io::{self, Write as _};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use axum::extract::ConnectInfo;
+use axum::response::Response;
+use futures::StreamExt as _;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
 use hyper_util::service::TowerToHyperService;
@@ -16,6 +21,7 @@ use rustxng::aggregator::Searcher;
 use rustxng::settings::{Profile, Settings};
 use rustxng::version::version_string;
 use rustxng::web::{self, AppState};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{Semaphore, watch};
 
 /// Time a client has to send a complete request head, idle keep-alive included.
@@ -23,6 +29,12 @@ const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Connections served at once; further ones wait in the listen backlog.
 const MAX_CONNECTIONS: u32 = 1024;
+
+/// Connections one client may hold, so it cannot use up `MAX_CONNECTIONS`.
+const MAX_CONNECTIONS_PER_PEER: usize = 128;
+
+/// Longest a client may take no response bytes while some are waiting.
+const WRITE_STALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Slack past `shutdown_grace` before the process is ended outright.
 const HARD_EXIT_MARGIN: Duration = Duration::from_secs(2);
@@ -395,6 +407,11 @@ async fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let limiter = state.limiter.clone();
+    // Behind a proxy every client shares the proxy's address.
+    let peers = PeerSlots::new(MAX_CONNECTIONS_PER_PEER, move |ip| {
+        ip.is_loopback() || limiter.is_trusted_proxy(ip)
+    });
     let local = listener.local_addr().unwrap_or(address);
     // `--port 0` picks a port, which generated links have to name.
     if address.port() == 0 && state.settings().server.base_url.is_none() {
@@ -414,11 +431,8 @@ async fn run() -> ExitCode {
         .layer(tower_http::trace::TraceLayer::new_for_http())
         .layer(axum::middleware::from_fn(
             move |request: axum::extract::Request, next: axum::middleware::Next| {
-                let tracker = request_tracker.clone();
-                async move {
-                    let _guard = tracker.enter();
-                    next.run(request).await
-                }
+                let guard = request_tracker.enter();
+                async move { hold_until_sent(next.run(request).await, guard) }
             },
         ));
     tracing::info!("listening on http://{local}");
@@ -433,8 +447,162 @@ async fn run() -> ExitCode {
             std::process::exit(0);
         });
     });
-    serve(listener, app, stop_rx, shutdown_grace).await;
+    serve(
+        listener,
+        app,
+        stop_rx,
+        shutdown_grace,
+        peers,
+        WRITE_STALL_TIMEOUT,
+    )
+    .await;
     ExitCode::SUCCESS
+}
+
+/// The connections each client holds.
+struct PeerSlots {
+    limit: usize,
+    exempt: Box<dyn Fn(IpAddr) -> bool + Send + Sync>,
+    active: Mutex<HashMap<IpAddr, usize>>,
+}
+
+impl PeerSlots {
+    fn new(limit: usize, exempt: impl Fn(IpAddr) -> bool + Send + Sync + 'static) -> Arc<Self> {
+        Arc::new(Self {
+            limit,
+            exempt: Box::new(exempt),
+            active: Mutex::default(),
+        })
+    }
+
+    /// Reserves a connection for `ip`; `None` when it holds too many already.
+    fn acquire(self: &Arc<Self>, ip: IpAddr) -> Option<PeerSlot> {
+        let ip = ip.to_canonical();
+        if (self.exempt)(ip) {
+            return Some(PeerSlot(None));
+        }
+        let client = client_key(ip);
+        let mut active = self.active();
+        let held = active.entry(client).or_default();
+        if *held >= self.limit {
+            return None;
+        }
+        *held += 1;
+        Some(PeerSlot(Some((self.clone(), client))))
+    }
+
+    fn active(&self) -> MutexGuard<'_, HashMap<IpAddr, usize>> {
+        self.active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// The address that stands for a client: one IPv6 host controls a whole /64.
+fn client_key(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(_) => ip,
+        IpAddr::V6(ip) => Ipv6Addr::from_bits(ip.to_bits() & !u128::from(u64::MAX)).into(),
+    }
+}
+
+/// Releases a client's connection when dropped; empty for exempt clients.
+struct PeerSlot(Option<(Arc<PeerSlots>, IpAddr)>);
+
+impl Drop for PeerSlot {
+    fn drop(&mut self) {
+        let Some((slots, client)) = self.0.take() else {
+            return;
+        };
+        let mut active = slots.active();
+        if let Some(held) = active.get_mut(&client) {
+            *held -= 1;
+            if *held == 0 {
+                active.remove(&client);
+            }
+        }
+    }
+}
+
+/// A stream that fails once a write has been blocked for `limit`.
+///
+/// Only a pending write runs the clock, so a quiet event stream stays open.
+struct WriteStallGuard<S> {
+    inner: S,
+    limit: Duration,
+    stalled: Option<Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl<S> WriteStallGuard<S> {
+    fn new(inner: S, limit: Duration) -> Self {
+        Self {
+            inner,
+            limit,
+            stalled: None,
+        }
+    }
+
+    fn watch(
+        &mut self,
+        context: &mut Context<'_>,
+        written: Poll<io::Result<usize>>,
+    ) -> Poll<io::Result<usize>> {
+        if written.is_ready() {
+            self.stalled = None;
+            return written;
+        }
+        let limit = self.limit;
+        let stalled = self
+            .stalled
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(limit)));
+        ready!(stalled.as_mut().poll(context));
+        Poll::Ready(Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "the client stopped reading the response",
+        )))
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for WriteStallGuard<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(context, buffer)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for WriteStallGuard<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let written = Pin::new(&mut self.inner).poll_write(context, bytes);
+        self.watch(context, written)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        slices: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let written = Pin::new(&mut self.inner).poll_write_vectored(context, slices);
+        self.watch(context, written)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(context)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(context)
+    }
 }
 
 /// Serves HTTP/1 until stopped, then drains connections for at most `grace`.
@@ -443,6 +611,8 @@ async fn serve(
     app: axum::Router,
     stop: watch::Receiver<bool>,
     grace: Duration,
+    peers: Arc<PeerSlots>,
+    write_stall: Duration,
 ) {
     let mut builder = auto::Builder::new(TokioExecutor::new()).http1_only();
     builder
@@ -463,13 +633,18 @@ async fn serve(
                     continue;
                 }
             };
+            let Some(peer_slot) = peers.acquire(peer.ip()) else {
+                tracing::debug!(%peer, "too many connections from one client");
+                continue;
+            };
             let service =
                 TowerToHyperService::new(app.clone().layer(axum::Extension(ConnectInfo(peer))));
             let builder = builder.clone();
             let mut stop = stop.clone();
             tokio::spawn(async move {
-                let _slot = slot;
-                let connection = builder.serve_connection(TokioIo::new(stream), service);
+                let _slots = (slot, peer_slot);
+                let stream = TokioIo::new(WriteStallGuard::new(stream, write_stall));
+                let connection = builder.serve_connection(stream, service);
                 tokio::pin!(connection);
                 let result = tokio::select! {
                     result = connection.as_mut() => result,
@@ -630,6 +805,29 @@ impl Drop for ActiveRequestGuard {
         self.0.activity.store(unix_now(), Ordering::Release);
         self.0.active.fetch_sub(1, Ordering::AcqRel);
     }
+}
+
+/// Keeps a request active until its response body is finished or dropped.
+fn hold_until_sent(response: Response, guard: ActiveRequestGuard) -> Response {
+    use axum::body::{Body, HttpBody as _};
+    use axum::http::header::CONTENT_LENGTH;
+
+    if response.body().is_end_stream() {
+        return response;
+    }
+    let (mut parts, body) = response.into_parts();
+    // The wrapping stream hides the size from the HTTP server.
+    if let Some(length) = body.size_hint().exact() {
+        parts
+            .headers
+            .entry(CONTENT_LENGTH)
+            .or_insert_with(|| length.into());
+    }
+    let stream = body.into_data_stream().map(move |chunk| {
+        let _held = &guard;
+        chunk
+    });
+    Response::from_parts(parts, Body::from_stream(stream))
 }
 
 /// Resolve when the process should stop: a signal, or an idle timeout.
@@ -813,5 +1011,149 @@ mod tests {
             "dropping the guard refreshes the idle timer"
         );
         assert_eq!(tracker.is_idle(after + 10, 10), Some(10));
+    }
+
+    #[tokio::test]
+    async fn a_request_stays_active_until_its_body_ends_or_is_dropped() {
+        use axum::body::{Body, to_bytes};
+        use axum::response::IntoResponse as _;
+
+        let tracker = Arc::new(IdleTracker::new());
+        let active = || tracker.active.load(Ordering::Acquire);
+
+        let endless = futures::stream::pending::<Result<Vec<u8>, io::Error>>();
+        let response = Response::new(Body::from_stream(endless));
+        let response = hold_until_sent(response, tracker.enter());
+        assert_eq!(active(), 1, "an open stream is activity");
+        drop(response);
+        assert_eq!(active(), 0);
+
+        let response = hold_until_sent("hello".into_response(), tracker.enter());
+        assert_eq!(response.headers()["content-length"], "5");
+        assert_eq!(active(), 1);
+        let body = to_bytes(response.into_body(), 64).await.unwrap();
+        assert_eq!((&body[..], active()), (&b"hello"[..], 0));
+
+        let empty = hold_until_sent(().into_response(), tracker.enter());
+        assert_eq!(active(), 0, "nothing is left to send");
+        drop(empty);
+    }
+
+    #[test]
+    fn connections_are_counted_per_client() {
+        let ip = |value: &str| value.parse::<IpAddr>().unwrap();
+        let peers = PeerSlots::new(2, |ip| ip.is_loopback());
+        let first = peers.acquire(ip("203.0.113.7")).unwrap();
+        // The mapped form is the same client.
+        let _second = peers.acquire(ip("::ffff:203.0.113.7")).unwrap();
+        assert!(peers.acquire(ip("203.0.113.7")).is_none());
+        assert!(peers.acquire(ip("203.0.113.8")).is_some());
+        drop(first);
+        assert!(peers.acquire(ip("203.0.113.7")).is_some());
+
+        let _sixes = ["2001:db8::1", "2001:db8::2"].map(|host| peers.acquire(ip(host)).unwrap());
+        assert!(peers.acquire(ip("2001:db8::3")).is_none());
+        assert!(peers.acquire(ip("2001:db8:0:1::3")).is_some());
+
+        let local: Vec<_> = (0..10).map(|_| peers.acquire(ip("127.0.0.1"))).collect();
+        assert!(local.iter().all(Option::is_some));
+        drop((_second, _sixes));
+        assert!(peers.active().is_empty(), "released clients are forgotten");
+    }
+
+    /// Serves `app` on loopback, which is not exempt from `peers` here.
+    async fn start(app: axum::Router, peers: Arc<PeerSlots>, write_stall: Duration) -> SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (_running, stop) = watch::channel(false);
+            serve(listener, app, stop, Duration::ZERO, peers, write_stall).await;
+        });
+        address
+    }
+
+    async fn request(address: SocketAddr) -> tokio::net::TcpStream {
+        use tokio::io::AsyncWriteExt as _;
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        stream
+            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        stream
+    }
+
+    async fn wait_until_released(peers: &PeerSlots) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !peers.active().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the connection must be released");
+    }
+
+    #[tokio::test]
+    async fn excess_connections_are_closed_until_a_slot_frees_up() {
+        use tokio::io::AsyncReadExt as _;
+        let app = axum::Router::new().route("/", axum::routing::get(|| async { "served" }));
+        let peers = PeerSlots::new(1, |_| false);
+        let address = start(app, peers.clone(), WRITE_STALL_TIMEOUT).await;
+
+        let held = tokio::net::TcpStream::connect(address).await.unwrap();
+        let mut excess = tokio::net::TcpStream::connect(address).await.unwrap();
+        let mut buffer = [0; 16];
+        let read = tokio::time::timeout(Duration::from_secs(5), excess.read(&mut buffer));
+        assert_eq!(read.await.expect("closed at once").unwrap(), 0);
+
+        drop(held);
+        wait_until_released(&peers).await;
+        let mut answer = String::new();
+        let mut served = request(address).await;
+        served.read_to_string(&mut answer).await.unwrap();
+        assert!(answer.ends_with("served"), "{answer}");
+    }
+
+    #[tokio::test]
+    async fn a_client_that_stops_reading_loses_its_connection() {
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::get(|| async {
+                let chunks =
+                    futures::stream::repeat_with(|| Ok::<_, io::Error>(vec![0; 64 * 1024]));
+                axum::body::Body::from_stream(chunks)
+            }),
+        );
+        let peers = PeerSlots::new(1, |_| false);
+        let address = start(app, peers.clone(), Duration::from_millis(100)).await;
+        let unread = request(address).await;
+        tokio::time::timeout(Duration::from_secs(5), unread.readable())
+            .await
+            .expect("the response started")
+            .unwrap();
+        wait_until_released(&peers).await;
+    }
+
+    #[tokio::test]
+    async fn a_quiet_response_stream_outlives_the_write_timeout() {
+        use tokio::io::AsyncReadExt as _;
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::get(|| async {
+                let events = futures::stream::iter(["first", "last"]).then(|event| async move {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    Ok::<_, io::Error>(event)
+                });
+                axum::body::Body::from_stream(events)
+            }),
+        );
+        let peers = PeerSlots::new(1, |_| false);
+        let address = start(app, peers, Duration::from_millis(50)).await;
+        let mut answer = String::new();
+        let mut stream = request(address).await;
+        stream.read_to_string(&mut answer).await.unwrap();
+        assert!(
+            answer.contains("first") && answer.contains("last"),
+            "{answer}"
+        );
     }
 }

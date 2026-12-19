@@ -1669,9 +1669,10 @@ impl Settings {
                 }
                 let url = self.cache.url.trim();
                 if !(url.starts_with("redis://") || url.starts_with("valkey://")) {
-                    return Err(SettingsError::Validation(format!(
-                        "cache.url must start with redis:// or valkey://, got {url:?}"
-                    )));
+                    // The URL may carry credentials; never echo it.
+                    return Err(SettingsError::Validation(
+                        "cache.url must start with redis:// or valkey://".into(),
+                    ));
                 }
             }
             other => {
@@ -2635,6 +2636,12 @@ engines:
         settings.cache.backend = "valkey".into();
         settings.cache.url = "http://127.0.0.1:6379".into();
         assert!(settings.validate().is_err(), "valkey needs a redis URL");
+        settings.cache.url = "rediss://cache-user:cache-password@cache.example:6379".into();
+        let error = settings.validate().unwrap_err().to_string();
+        assert!(error.contains("cache.url must start with"), "{error}");
+        for secret in ["cache-user", "cache-password", "cache.example"] {
+            assert!(!error.contains(secret), "{error}");
+        }
         settings.cache.url = "redis://127.0.0.1:6379/0".into();
         settings.validate().expect("a redis URL is accepted");
         settings.cache.ttl = 0;

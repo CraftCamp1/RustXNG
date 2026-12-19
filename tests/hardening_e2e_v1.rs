@@ -97,7 +97,9 @@ async fn stalled_post_bodies_time_out_without_blocking_streaming_responses() {
     let base_url = start_fake_engine_with_delay(Duration::from_millis(120)).await;
     let mut settings = settings_for(&base_url);
     settings.mcp.http = true;
-    let app = app(settings, Duration::from_millis(50));
+    let state = AppState::new(Searcher::new(settings).expect("searcher"));
+    let metrics = state.searcher.metrics.clone();
+    let app = router_with_body_read_timeout(state, Duration::from_millis(50));
 
     let started = Instant::now();
     let request = Request::builder()
@@ -133,6 +135,8 @@ async fn stalled_post_bodies_time_out_without_blocking_streaming_responses() {
         "the stalled body was not bounded"
     );
 
+    let before = metrics.snapshot();
+    assert_eq!((before.response_4xx, before.response_5xx), (1, 0));
     let mcp_started = Instant::now();
     let request = Request::builder()
         .method("POST")
@@ -148,11 +152,23 @@ async fn stalled_post_bodies_time_out_without_blocking_streaming_responses() {
         .await
         .expect("the stalled MCP body must not hang")
         .unwrap();
+    let status = response.status();
+    let content_type = response.headers().get(header::CONTENT_TYPE).cloned();
+    let body = body_text(response).await;
+    assert_eq!(status, StatusCode::REQUEST_TIMEOUT, "{body}");
+    assert_eq!(content_type.expect("a media type"), "application/json");
     assert_eq!(
-        response.status(),
-        StatusCode::REQUEST_TIMEOUT,
-        "unexpected MCP slow-body status: {}",
-        body_text(response).await
+        json(&body),
+        serde_json::json!({
+            "error": "request body read timed out",
+            "error_kind": "validation",
+        })
+    );
+    let after = metrics.snapshot();
+    assert_eq!(
+        (after.response_4xx, after.response_5xx),
+        (2, 0),
+        "the 408 is counted once, and nothing else is"
     );
     assert!(
         mcp_started.elapsed() < Duration::from_secs(2),
@@ -229,6 +245,153 @@ async fn template_fields_render_request_overrides_without_cookie_injection() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body.contains("var remoteEnabled = false"));
+}
+
+/// A `rustxng` process that is killed when the test ends.
+struct Server {
+    process: std::process::Child,
+    address: SocketAddr,
+    _directory: TempDir,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+impl Server {
+    fn start(idle_timeout: u64) -> Self {
+        use std::io::{BufRead as _, BufReader};
+
+        let directory = tempfile::tempdir().unwrap();
+        let settings = directory.path().join("settings.toml");
+        std::fs::write(
+            &settings,
+            "use_default_settings = false\n\
+             [server]\nbind_address = \"127.0.0.1\"\nsecret_key = \"hardening-test\"\n\
+             [search]\nlocal_index_path = \"\"\n\
+             [mcp]\nhttp = true\n",
+        )
+        .unwrap();
+        let mut process = Command::new(env!("CARGO_BIN_EXE_rustxng"))
+            .args(["--port", "0", "--config"])
+            .arg(&settings)
+            .env("RUST_LOG", "info")
+            .env("RUSTXNG_IDLE_TIMEOUT", idle_timeout.to_string())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(process.stderr.take().unwrap()).lines();
+        let address = lines
+            .by_ref()
+            .map_while(Result::ok)
+            .find_map(|line| {
+                Some(
+                    line.split_once("listening on http://")?
+                        .1
+                        .trim()
+                        .to_string(),
+                )
+            })
+            .expect("the server announces its address");
+        // Keep draining, or the server blocks on a full pipe.
+        std::thread::spawn(move || lines.for_each(drop));
+        Self {
+            process,
+            address: address.parse().unwrap(),
+            _directory: directory,
+        }
+    }
+
+    fn connect(&self) -> std::net::TcpStream {
+        let stream = std::net::TcpStream::connect(self.address).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        stream
+    }
+
+    /// Sends a request to `/mcp` and returns the stream with its header block.
+    fn mcp(&self, method: &str, extra: &str, body: &str) -> (std::net::TcpStream, String) {
+        use std::io::{Read as _, Write as _};
+
+        let mut stream = self.connect();
+        write!(
+            stream,
+            "{method} /mcp HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\n\
+             Accept: application/json, text/event-stream\r\n{extra}Content-Length: {}\r\n\r\n{body}",
+            self.address,
+            body.len()
+        )
+        .unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            stream.read_exact(&mut byte).unwrap();
+            head.push(byte[0]);
+        }
+        (stream, String::from_utf8(head).unwrap())
+    }
+}
+
+#[test]
+fn an_open_event_stream_holds_off_the_idle_shutdown() {
+    use std::io::{ErrorKind, Read as _};
+
+    let mut server = Server::start(1);
+    let initialize = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#;
+    let (_, head) = server.mcp("POST", "", initialize);
+    let session = head
+        .lines()
+        .find(|line| line.to_ascii_lowercase().starts_with("mcp-session-id:"))
+        .unwrap_or_else(|| panic!("no session: {head}"));
+    let (mut events, head) = server.mcp("GET", &format!("{session}\r\n"), "");
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+
+    // The idle check runs every five seconds, so one passes while this waits.
+    let until = Instant::now() + Duration::from_secs(7);
+    while let Some(left) = until.checked_duration_since(Instant::now()) {
+        events
+            .set_read_timeout(Some(left.max(Duration::from_millis(1))))
+            .unwrap();
+        match events.read(&mut [0; 1024]) {
+            Ok(0) => panic!("the server closed an open event stream"),
+            Ok(_) => {}
+            Err(error) => assert!(
+                matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut),
+                "{error}"
+            ),
+        }
+    }
+    assert!(server.process.try_wait().unwrap().is_none());
+
+    drop(events);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while server.process.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "the idle server must exit");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn loopback_clients_are_exempt_from_the_connection_cap() {
+    use std::io::{Read as _, Write as _};
+
+    let server = Server::start(0);
+    // A local reverse proxy holds more connections than one client may.
+    let mut streams: Vec<_> = (0..140).map(|_| server.connect()).collect();
+    for stream in &mut streams {
+        stream
+            .write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .unwrap();
+    }
+    for stream in &mut streams {
+        let mut status = [0; 12];
+        stream.read_exact(&mut status).unwrap();
+        assert_eq!(&status, b"HTTP/1.1 200");
+    }
 }
 
 fn rust_index() -> TempDir {

@@ -348,15 +348,48 @@ fn configured_proxy(scheme: &str, address: &str) -> Result<reqwest::Proxy, Netwo
     .map_err(|error| NetworkError::Build(error.to_string()))
 }
 
-/// Awaits a self-bounded cache operation without charging the fetch deadline.
-async fn off_budget<T>(
-    deadline: &mut tokio::time::Instant,
-    operation: impl std::future::Future<Output = T>,
-) -> T {
-    let started = tokio::time::Instant::now();
-    let value = operation.await;
-    *deadline += started.elapsed();
-    value
+/// When a fetch has to finish.
+struct FetchDeadline {
+    /// End of the fetch budget; time spent on the cache is credited back.
+    at: tokio::time::Instant,
+    /// The caller's own deadline, which no credit may move.
+    limit: Option<tokio::time::Instant>,
+}
+
+impl FetchDeadline {
+    fn new(timeout: Duration, limit: Option<tokio::time::Instant>) -> Self {
+        let mut deadline = Self {
+            at: tokio::time::Instant::now(),
+            limit,
+        };
+        deadline.extend(timeout);
+        deadline
+    }
+
+    fn extend(&mut self, credit: Duration) {
+        self.at = self.capped(self.at + credit);
+    }
+
+    fn capped(&self, at: tokio::time::Instant) -> tokio::time::Instant {
+        self.limit.map_or(at, |limit| at.min(limit))
+    }
+
+    /// Awaits a self-bounded cache operation without charging the fetch budget.
+    ///
+    /// `None` means the cache used up half the time left before the caller's
+    /// deadline; the rest stays available to the origin.
+    async fn cache<T>(&mut self, operation: impl std::future::Future<Output = T>) -> Option<T> {
+        let started = tokio::time::Instant::now();
+        let value = match self.limit {
+            Some(limit) => {
+                let share = limit.saturating_duration_since(started) / 2;
+                tokio::time::timeout(share, operation).await.ok()
+            }
+            None => Some(operation.await),
+        };
+        self.extend(started.elapsed());
+        value
+    }
 }
 
 /// Build a client from the outgoing settings, optionally through another proxy.
@@ -661,8 +694,37 @@ impl Network {
         cache: Option<&Cache>,
         proxy: Option<&str>,
     ) -> Result<EngineResponse, NetworkError> {
-        self.fetch_inner(request, timeout, cache, proxy, ENGINE_MAX_BODY_BYTES, false)
-            .await
+        let deadline = FetchDeadline::new(timeout, None);
+        self.fetch_inner(
+            request,
+            deadline,
+            cache,
+            proxy,
+            ENGINE_MAX_BODY_BYTES,
+            false,
+        )
+        .await
+    }
+
+    /// Like [`Self::fetch`], but everything, cache included, ends by `limit`.
+    pub(crate) async fn fetch_before(
+        &self,
+        request: EngineRequest,
+        timeout: Duration,
+        limit: std::time::Instant,
+        cache: Option<&Cache>,
+        proxy: Option<&str>,
+    ) -> Result<EngineResponse, NetworkError> {
+        let deadline = FetchDeadline::new(timeout, Some(limit.into()));
+        self.fetch_inner(
+            request,
+            deadline,
+            cache,
+            proxy,
+            ENGINE_MAX_BODY_BYTES,
+            false,
+        )
+        .await
     }
 
     /// Fetch an uncached image with a body limit.
@@ -672,20 +734,20 @@ impl Network {
         timeout: Duration,
         max_bytes: usize,
     ) -> Result<EngineResponse, NetworkError> {
-        self.fetch_inner(request, timeout, None, None, max_bytes, true)
+        let deadline = FetchDeadline::new(timeout, None);
+        self.fetch_inner(request, deadline, None, None, max_bytes, true)
             .await
     }
 
     async fn fetch_inner(
         &self,
         request: EngineRequest,
-        timeout: Duration,
+        mut deadline: FetchDeadline,
         cache: Option<&Cache>,
         proxy: Option<&str>,
         max_bytes: usize,
         media: bool,
     ) -> Result<EngineResponse, NetworkError> {
-        let mut deadline = tokio::time::Instant::now() + timeout;
         let url = reqwest::Url::parse(&request.url)
             .map_err(|error| NetworkError::Build(error.to_string()))?;
         let host = url.host_str().unwrap_or_default();
@@ -702,10 +764,11 @@ impl Network {
             }
             // Bound the concurrent buffered bodies; the permit is released
             // when this request finishes or its deadline expires.
-            let slot = tokio::time::timeout_at(deadline, self.media_slots.clone().acquire_owned())
-                .await
-                .map_err(|_| NetworkError::Timeout)?
-                .map_err(|_| NetworkError::Build("media fetch slots are closed".into()))?;
+            let slot =
+                tokio::time::timeout_at(deadline.at, self.media_slots.clone().acquire_owned())
+                    .await
+                    .map_err(|_| NetworkError::Timeout)?
+                    .map_err(|_| NetworkError::Build("media fetch slots are closed".into()))?;
             (self.media_client.clone(), Some(slot))
         } else {
             let configured = self
@@ -730,47 +793,53 @@ impl Network {
         // The fast path needs no request lock. On a miss, only one caller for
         // this cache and full request identity contacts the origin at a time.
         // Cache time is credited back: a slow cache must not fail an engine.
-        let cache_request = cache.zip(cache_key.as_deref());
-        if let Some((cache, key)) = cache_request
-            && let Some(cached) = off_budget(&mut deadline, cache.get(key)).await
-        {
-            return Ok(cached_response(cached));
+        let mut cache_request = cache.zip(cache_key.as_deref());
+        if let Some((cache, key)) = cache_request {
+            match deadline.cache(cache.get(key)).await {
+                Some(Some(cached)) => return Ok(cached_response(cached)),
+                Some(None) => {}
+                // A stalled cache would only take more of the origin's time.
+                None => cache_request = None,
+            }
         }
         let request_lock = cache_request.map(|(cache, key)| cache.request_lock(key));
-        let (_request_guard, mut stale) =
-            if let (Some((cache, key)), Some(lock)) = (cache_request, &request_lock) {
-                let waiting_since = tokio::time::Instant::now();
-                let cache_wait_before = lock.cache_wait();
-                let allowance = cache.request_cache_allowance();
-                let guard = tokio::time::timeout_at(deadline + allowance, lock.mutex.lock())
-                    .await
-                    .map_err(|_| NetworkError::Timeout)?;
-                deadline += lock
-                    .cache_wait()
+        let (_request_guard, mut stale) = if let (Some((cache, key)), Some(lock)) =
+            (cache_request, &request_lock)
+        {
+            let waiting_since = tokio::time::Instant::now();
+            let cache_wait_before = lock.cache_wait();
+            let allowance = cache.request_cache_allowance();
+            let guard = tokio::time::timeout_at(
+                deadline.capped(deadline.at + allowance),
+                lock.mutex.lock(),
+            )
+            .await
+            .map_err(|_| NetworkError::Timeout)?;
+            deadline.extend(
+                lock.cache_wait()
                     .saturating_sub(cache_wait_before)
                     .min(waiting_since.elapsed())
-                    .min(allowance);
-                if tokio::time::Instant::now() >= deadline {
-                    return Err(NetworkError::Timeout);
-                }
-                // A previous caller may have populated the cache while we waited.
-                if let Some(cached) =
-                    off_budget(&mut deadline, lock.track_cache_wait(cache.get(key))).await
-                {
-                    debug!(%host, "cache hit");
-                    return Ok(cached_response(cached));
-                }
-                // An expired entry is still stored: its validators let the
-                // origin answer 304 instead of resending the whole body.
-                let stale = off_budget(
-                    &mut deadline,
-                    lock.track_cache_wait(cache.get_with_stale(key)),
-                )
-                .await;
-                (Some(guard), stale)
-            } else {
-                (None, None)
-            };
+                    .min(allowance),
+            );
+            if tokio::time::Instant::now() >= deadline.at {
+                return Err(NetworkError::Timeout);
+            }
+            // A previous caller may have populated the cache while we waited.
+            if let Some(Some(cached)) = deadline.cache(lock.track_cache_wait(cache.get(key))).await
+            {
+                debug!(%host, "cache hit");
+                return Ok(cached_response(cached));
+            }
+            // An expired entry is still stored: its validators let the
+            // origin answer 304 instead of resending the whole body.
+            let stale = deadline
+                .cache(lock.track_cache_wait(cache.get_with_stale(key)))
+                .await
+                .flatten();
+            (Some(guard), stale)
+        } else {
+            (None, None)
+        };
         // Only GET requests are revalidated; POST results are refetched.
         let mut revalidation = if request.method == Method::Get {
             stale.as_ref().and_then(Revalidation::from_stale)
@@ -781,12 +850,14 @@ impl Network {
         let mut attempt = 0;
         loop {
             attempt += 1;
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let remaining = deadline
+                .at
+                .saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
                 return Err(NetworkError::Timeout);
             }
             let outcome = match tokio::time::timeout_at(
-                deadline,
+                deadline.at,
                 self.send(
                     client.clone(),
                     &request,
@@ -812,7 +883,9 @@ impl Network {
                             }
                             if let (Some((cache, key)), Some(lock)) = (cache_request, &request_lock)
                             {
-                                lock.track_cache_wait(cache.refresh(key)).await;
+                                deadline
+                                    .cache(lock.track_cache_wait(cache.refresh(key)))
+                                    .await;
                             }
                             debug!(%host, "304 not modified, reusing cached response");
                             return Ok(cached_response(stale));
@@ -828,7 +901,11 @@ impl Network {
                                 etag: validator(&response.headers, "etag"),
                                 last_modified: validator(&response.headers, "last-modified"),
                             };
-                            lock.track_cache_wait(cache.set(key, entry)).await;
+                            // The response is complete: a slow write only
+                            // loses the entry, never the answer.
+                            deadline
+                                .cache(lock.track_cache_wait(cache.set(key, entry)))
+                                .await;
                         }
                     }
                     // A 429 usually clears within a second. Retrying once keeps
@@ -839,7 +916,7 @@ impl Network {
                         // 上流の制限を回避するためではなく、指示された時間だけ待つ。
                         let backoff = parse_retry_after(&response.headers)
                             .unwrap_or(Duration::from_millis(700));
-                        if tokio::time::Instant::now() + backoff < deadline {
+                        if tokio::time::Instant::now() + backoff < deadline.at {
                             debug!(%host, ?backoff, "rate limited, retrying after Retry-After pause");
                             tokio::time::sleep(backoff).await;
                             continue;
@@ -863,7 +940,7 @@ impl Network {
                         return Err(error);
                     }
                     let backoff = Duration::from_millis(250 * attempt as u64);
-                    if tokio::time::Instant::now() + backoff >= deadline {
+                    if tokio::time::Instant::now() + backoff >= deadline.at {
                         return Err(error);
                     }
                     debug!(%host, %error, "retrying request");
@@ -1228,6 +1305,56 @@ mod tests {
             1,
             "the waiter must not start more cache commands"
         );
+    }
+
+    #[tokio::test]
+    async fn a_stalled_cache_never_moves_the_callers_deadline() {
+        let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", origin.local_addr().unwrap());
+        // Accepts and never answers, like the cache below.
+        let stalled = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cache_url = format!("redis://{}", stalled.local_addr().unwrap());
+        let network = network_for_test_engine(&url);
+
+        let cache = Cache::valkey(&cache_url, Duration::from_secs(60));
+        let limit = Duration::from_millis(100);
+        let started = std::time::Instant::now();
+        let request = EngineRequest::get(&url);
+        let result = network
+            .fetch_before(
+                request.clone(),
+                Duration::from_secs(5),
+                started + limit,
+                Some(&cache),
+                None,
+            )
+            .await;
+        assert!(matches!(result, Err(NetworkError::Timeout)), "{result:?}");
+        assert!(
+            started.elapsed() < Duration::from_millis(600),
+            "{:?}",
+            started.elapsed()
+        );
+
+        // With an origin that answers, the cache leaves it enough time.
+        let server = tokio::spawn(async move {
+            let app = axum::Router::new().route("/", axum::routing::get(|| async { "fresh" }));
+            axum::serve(origin, app).await.unwrap();
+        });
+        let cache = Cache::valkey(&cache_url, Duration::from_secs(60));
+        let started = std::time::Instant::now();
+        let response = network
+            .fetch_before(
+                request,
+                Duration::from_secs(5),
+                started + Duration::from_millis(400),
+                Some(&cache),
+                None,
+            )
+            .await;
+        server.abort();
+        assert_eq!(response.unwrap().text(), "fresh");
+        assert!(started.elapsed() < Duration::from_millis(400));
     }
 
     #[test]

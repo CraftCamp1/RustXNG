@@ -27,10 +27,10 @@ const NON_CONTENT: &[&str] = &["script", "style", "template", "noscript"];
 /// Deepest element nesting [`parse_html`] accepts, the depth browsers use.
 pub const MAX_HTML_DEPTH: usize = 512;
 
-/// Parses served HTML, refusing markup nested beyond [`MAX_HTML_DEPTH`].
+/// Parses served HTML, refusing excessive nesting and attribute counts.
 ///
-/// The parser searches its open elements on most tags, so the cost of a
-/// document grows with its length times its depth.
+/// The parser searches its open elements on most tags and a tag's attributes
+/// on each new one, so hostile markup can cost quadratic time.
 pub fn parse_html(body: &str) -> Result<Html, String> {
     nesting::check(body)?;
     Ok(Html::parse_document(body))
@@ -65,11 +65,20 @@ mod nesting {
     /// block reopens every unclosed `<b>`, so few bytes can create many elements.
     const MAX_REOPENED_ELEMENTS: usize = 100_000;
 
+    /// Most attributes on one tag. The tokenizer compares each new attribute
+    /// with all earlier ones, end tags and unterminated tags included.
+    const MAX_TAG_ATTRIBUTES: usize = 256;
+
+    /// Most attributes on all `<html>` and `<body>` tags together, which the
+    /// parser merges into one element each.
+    const MAX_ROOT_ATTRIBUTES: usize = 512;
+
     /// Checks the nesting of `body` in one pass, without building a tree.
     pub(super) fn check(body: &str) -> Result<(), String> {
         let bytes = body.as_bytes();
         let mut framesets = Framesets::default();
         let mut open = OpenElements::default();
+        let mut roots = RootAttributes::default();
         let mut at = 0;
         while let Some(found) = find_byte(bytes, b'<', at) {
             open.text(&bytes[at..found])?;
@@ -80,19 +89,20 @@ mod nesting {
             } else if rest.starts_with(b"<![CDATA[") && open.in_foreign_element() {
                 find(bytes, b"]]>", found + 9).map_or(bytes.len(), |end| end + 3)
             } else if next.is_ascii_alphabetic() {
-                let Some((tag, end)) = Tag::read(bytes, found + 1) else {
+                let Some((tag, end)) = Tag::read(bytes, found + 1)? else {
                     break;
                 };
+                roots.add(&tag)?;
                 if tag.name.eq_ignore_ascii_case(b"frameset") {
                     framesets.start(bytes, found)?;
                 }
                 match open.start(&tag)? {
                     Content::Markup => end,
-                    Content::Raw => raw_text_end(bytes, end, tag.name),
+                    Content::Raw => raw_text_end(bytes, end, tag.name)?,
                     Content::Plaintext => break,
                 }
             } else if next == b'/' && rest.get(2).is_some_and(u8::is_ascii_alphabetic) {
-                let Some((tag, end)) = Tag::read(bytes, found + 2) else {
+                let Some((tag, end)) = Tag::read(bytes, found + 2)? else {
                     break;
                 };
                 open.end(&tag)?;
@@ -110,6 +120,10 @@ mod nesting {
     /// Most `<frameset>` tags a document may hold, nested or not.
     const MAX_FRAMESETS: usize = MAX_HTML_DEPTH / 2;
 
+    /// Most times a document is read again from a frameset that the earlier
+    /// readings missed; each reading costs a full pass.
+    const MAX_FRAMESET_READINGS: usize = 8;
+
     /// The framesets of a document.
     ///
     /// A frameset makes the parser ignore nearly every other tag, so what the
@@ -119,6 +133,7 @@ mod nesting {
         /// Where the tags lie if the first one takes effect, in order.
         tags: Option<Vec<usize>>,
         counted_literally: bool,
+        readings: usize,
     }
 
     impl Framesets {
@@ -128,9 +143,12 @@ mod nesting {
                 self.tags = Some(frameset_tags(bytes, at)?);
                 return Ok(());
             };
+            if tags.binary_search(&at).is_ok() {
+                return Ok(());
+            }
             // The parser may have ignored the first tag and take effect here,
             // reading what follows differently: only a plain count is safe.
-            if !self.counted_literally && tags.binary_search(&at).is_err() {
+            if !self.counted_literally {
                 let literal = (0..bytes.len())
                     .filter(|&at| bytes[at] == b'<' && starts_tag(&bytes[at..], b"<", b"frameset"));
                 if literal.count() > MAX_FRAMESETS {
@@ -138,6 +156,12 @@ mod nesting {
                 }
                 self.counted_literally = true;
             }
+            // That other reading may also turn raw text into tags.
+            self.readings += 1;
+            if self.readings > MAX_FRAMESET_READINGS {
+                return Err(too_deep());
+            }
+            self.tags = Some(frameset_tags(bytes, at)?);
             Ok(())
         }
     }
@@ -148,15 +172,17 @@ mod nesting {
     /// elements are ignored, which makes their content markup.
     fn frameset_tags(bytes: &[u8], mut at: usize) -> Result<Vec<usize>, String> {
         let mut tags = Vec::new();
+        let mut roots = RootAttributes::default();
         while let Some(found) = find_byte(bytes, b'<', at) {
             let rest = &bytes[found..];
             let Some(&next) = rest.get(1) else { break };
             at = if rest.starts_with(b"<!--") {
                 comment_end(bytes, found + 4)
             } else if next.is_ascii_alphabetic() {
-                let Some((tag, end)) = Tag::read(bytes, found + 1) else {
+                let Some((tag, end)) = Tag::read(bytes, found + 1)? else {
                     break;
                 };
+                roots.add(&tag)?;
                 if tag.name.eq_ignore_ascii_case(b"frameset") {
                     if tags.len() >= MAX_FRAMESETS {
                         return Err(too_deep());
@@ -164,12 +190,12 @@ mod nesting {
                     tags.push(found);
                 }
                 if tag.name.eq_ignore_ascii_case(b"noframes") {
-                    raw_text_end(bytes, end, tag.name)
+                    raw_text_end(bytes, end, tag.name)?
                 } else {
                     end
                 }
             } else if next == b'/' && rest.get(2).is_some_and(u8::is_ascii_alphabetic) {
-                let Some((_, end)) = Tag::read(bytes, found + 2) else {
+                let Some((_, end)) = Tag::read(bytes, found + 2)? else {
                     break;
                 };
                 end
@@ -230,7 +256,7 @@ mod nesting {
     }
 
     /// Where the text-only element `name` ends, past its end tag.
-    fn raw_text_end(bytes: &[u8], from: usize, name: &[u8]) -> usize {
+    fn raw_text_end(bytes: &[u8], from: usize, name: &[u8]) -> Result<usize, String> {
         let script = name.eq_ignore_ascii_case(b"script");
         // A `<script>` inside `<!--` in a script hides the next `</script>`.
         let (mut escaped, mut hidden) = (false, false);
@@ -246,7 +272,8 @@ mod nesting {
                 }
                 if starts_tag(rest, b"</", name) {
                     if !hidden {
-                        return Tag::read(bytes, at + 2).map_or(bytes.len(), |(_, end)| end);
+                        let tag = Tag::read(bytes, at + 2)?;
+                        return Ok(tag.map_or(bytes.len(), |(_, end)| end));
                     }
                     hidden = false;
                 } else if escaped && starts_tag(rest, b"<", name) {
@@ -257,13 +284,14 @@ mod nesting {
             }
             at += 1;
         }
-        bytes.len()
+        Ok(bytes.len())
     }
 
     /// One tag as the tokenizer sees it.
     struct Tag<'a> {
         name: &'a [u8],
         attributes: &'a [u8],
+        attribute_count: usize,
         self_closing: bool,
         /// Has a `color`, `face` or `size` attribute, which makes `<font>` HTML.
         styles_font: bool,
@@ -271,7 +299,18 @@ mod nesting {
 
     impl<'a> Tag<'a> {
         /// Reads the tag whose name starts at `start`, up to past its `>`.
-        fn read(bytes: &'a [u8], start: usize) -> Option<(Self, usize)> {
+        ///
+        /// Fails on too many attributes even when the tag never ends.
+        fn read(bytes: &'a [u8], start: usize) -> Result<Option<(Self, usize)>, String> {
+            let mut count = 0;
+            let tag = Self::scan(bytes, start, &mut count);
+            if count > MAX_TAG_ATTRIBUTES {
+                return Err(too_many_attributes());
+            }
+            Ok(tag)
+        }
+
+        fn scan(bytes: &'a [u8], start: usize, count: &mut usize) -> Option<(Self, usize)> {
             let length_of = |from: usize, stop: fn(u8) -> bool| {
                 let rest = &bytes[from..];
                 rest.iter().position(|&byte| stop(byte))
@@ -283,6 +322,7 @@ mod nesting {
             let mut tag = Tag {
                 name: &bytes[start..name_end],
                 attributes: &[],
+                attribute_count: 0,
                 self_closing: false,
                 styles_font: false,
             };
@@ -292,6 +332,7 @@ mod nesting {
                 match bytes[at] {
                     b'>' => {
                         tag.attributes = &bytes[name_end..at];
+                        tag.attribute_count = *count;
                         return Some((tag, at + 1));
                     }
                     b'/' => {
@@ -300,6 +341,10 @@ mod nesting {
                         continue;
                     }
                     _ => {}
+                }
+                *count += 1;
+                if *count > MAX_TAG_ATTRIBUTES {
+                    return None;
                 }
                 // A leading `=` belongs to the attribute name.
                 let end = at
@@ -322,6 +367,25 @@ mod nesting {
                     _ => at + length_of(at, |b| b.is_ascii_whitespace() || b == b'>')?,
                 };
             }
+        }
+    }
+
+    /// Counts the attributes merged into the document's root elements.
+    #[derive(Default)]
+    struct RootAttributes(usize);
+
+    impl RootAttributes {
+        fn add(&mut self, tag: &Tag<'_>) -> Result<(), String> {
+            let is_root = [&b"html"[..], b"body"]
+                .iter()
+                .any(|name| tag.name.eq_ignore_ascii_case(name));
+            if is_root {
+                self.0 += tag.attribute_count;
+                if self.0 > MAX_ROOT_ATTRIBUTES {
+                    return Err(too_many_attributes());
+                }
+            }
+            Ok(())
         }
     }
 
@@ -1384,6 +1448,10 @@ mod nesting {
             return tag.styles_font;
         }
         NAMES.iter().any(|name| tag.name.eq_ignore_ascii_case(name))
+    }
+
+    fn too_many_attributes() -> String {
+        "the page could not be read: too many attributes on one element".to_string()
     }
 
     fn too_deep() -> String {

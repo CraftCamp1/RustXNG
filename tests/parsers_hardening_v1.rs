@@ -345,6 +345,83 @@ fn excessive_html_nesting_is_refused_before_it_is_parsed() {
     assert!(error.contains("unclosed formatting"), "{error}");
 }
 
+/// Parses `html`, which must be refused for its attributes within a second.
+fn assert_attribute_bomb_is_refused(label: &str, html: &str) {
+    let started = Instant::now();
+    let error = match parse_html(html) {
+        Ok(_) => panic!("{label} was accepted"),
+        Err(error) => error,
+    };
+    assert!(started.elapsed() < Duration::from_secs(1), "{label}");
+    assert!(error.contains("too many attributes"), "{label}: {error}");
+    assert_eq!(rustxng::crawl::error_kind(&error), "body");
+}
+
+#[test]
+fn attribute_bombs_are_refused_before_they_are_parsed() {
+    let mut attributes = String::with_capacity(4 * MIB);
+    for index in 0.. {
+        attributes.push_str(&format!(" a{index:x}"));
+        if attributes.len() >= 4 * MIB {
+            break;
+        }
+    }
+    for (label, html) in [
+        ("start tag", format!("<p{attributes}>x</p>")),
+        (
+            "slash separated",
+            format!("<p{}>", attributes.replace(' ', "/")),
+        ),
+        ("unterminated tag", format!("<p{attributes}")),
+        ("end tag", format!("<p>x</p{attributes}>")),
+        ("raw text end tag", format!("<style></style{attributes}>")),
+        ("foreign element", format!("<svg><g{attributes}/></svg>")),
+        (
+            "script in a frameset",
+            format!("<frameset><script><p{attributes}>"),
+        ),
+        (
+            "script in a late frameset",
+            format!(
+                "<template><frameset><textarea><x a=\"</textarea></template>\
+                 <frameset><script><p{attributes}>"
+            ),
+        ),
+    ] {
+        assert_attribute_bomb_is_refused(label, &html);
+    }
+
+    // Each tag is small; the parser merges them all into one element.
+    for root in ["body", "html", "BODY"] {
+        let repeated: String = (0..4 * MIB / 16)
+            .map(|index| format!("<{root} x{index:07x}>"))
+            .collect();
+        assert_attribute_bomb_is_refused(root, &repeated);
+        assert_attribute_bomb_is_refused(root, &format!("<frameset>{repeated}"));
+    }
+}
+
+#[test]
+fn ordinary_attribute_counts_are_accepted() {
+    let attributes = |count: usize| (0..count).map(|i| format!(" a{i}=1")).collect::<String>();
+    let full = attributes(256);
+    parse_html(&format!("<p{full}>x</p>").repeat(100)).unwrap();
+    parse_html(&format!("<html{full}><body{full}><p>x</p></body></html>")).unwrap();
+    assert!(parse_html(&format!("<p{}>", attributes(257))).is_err());
+    assert!(parse_html(&format!("<html{full}><body{full}><body z>")).is_err());
+
+    // Text that only looks like a tag has no attributes.
+    let words = " word".repeat(10_000);
+    for text in [
+        format!("<script>if (a<b{words}) {{}}</script>"),
+        format!("<!-- <p{words}> -->"),
+        format!("<p title='<p{words}>'>x</p>"),
+        format!("<p>1 < 2{words}</p>"),
+    ] {
+        parse_html(&text).unwrap_or_else(|error| panic!("{text:.40}: {error}"));
+    }
+}
+
 #[test]
 fn legal_markup_without_end_tags_is_not_mistaken_for_nesting() {
     for unit in [

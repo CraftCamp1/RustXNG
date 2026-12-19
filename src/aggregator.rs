@@ -1466,13 +1466,11 @@ impl Searcher {
             base_url: context.base_url.clone(),
             network: (!engines.is_empty()).then(|| Arc::clone(&self.network)),
         };
-        let answers = crate::answerers::ask(
-            &crate::answerers::all(),
-            &response.search_query,
-            &answer_context,
-        )
-        .await;
-        response.answers.extend(answers);
+        let answerers = crate::answerers::all();
+        let answers = crate::answerers::ask(&answerers, &response.search_query, &answer_context);
+        response
+            .answers
+            .extend(answers_before(deadline, answers).await);
         Metrics::incr(&self.metrics.results, response.results.len() as u64);
         response
     }
@@ -1596,7 +1594,7 @@ impl Searcher {
 
         Metrics::incr(&self.metrics.engine_requests, 1);
         use futures::FutureExt;
-        let invocation = self.run_engine_inner(engine, request, timeout);
+        let invocation = self.run_engine_inner(engine, request, timeout, deadline);
         let (items, reason) = match std::panic::AssertUnwindSafe(invocation)
             .catch_unwind()
             .await
@@ -1654,6 +1652,7 @@ impl Searcher {
         engine: &EngineHandle,
         request: &SearchRequest,
         timeout: Duration,
+        deadline: Instant,
     ) -> Result<Vec<EngineItem>, FailureKind> {
         let mut query = std::borrow::Cow::Borrowed(&request.query);
         if engine.time_range_support() && request.time_range != query.time_range {
@@ -1666,16 +1665,17 @@ impl Searcher {
             let handle = Arc::clone(engine);
             let offline_query = query.clone();
             let pageno = request.pageno;
-            let joined = tokio::time::timeout(
-                timeout,
-                tokio::task::spawn_blocking(move || handle.search_offline(&offline_query, pageno)),
-            )
-            .await;
-            return match joined {
-                Ok(Ok(Ok(items))) => check_quality(engine.name(), query, items),
-                Ok(Ok(Err(error))) => Err(FailureKind::from(&error)),
-                Ok(Err(_)) => Err(FailureKind::Other),
-                Err(_) => Err(FailureKind::Timeout),
+            let expires = deadline.min(Instant::now() + timeout);
+            // Dropping the set aborts a search still queued for a thread.
+            let mut task = tokio::task::JoinSet::new();
+            task.spawn_blocking(move || {
+                (Instant::now() < expires).then(|| handle.search_offline(&offline_query, pageno))
+            });
+            return match tokio::time::timeout_at(expires.into(), task.join_next()).await {
+                Ok(Some(Ok(Some(Ok(items))))) => check_quality(engine.name(), query, items),
+                Ok(Some(Ok(Some(Err(error))))) => Err(FailureKind::from(&error)),
+                Ok(Some(Err(_)) | None) => Err(FailureKind::Other),
+                Ok(Some(Ok(None))) | Err(_) => Err(FailureKind::Timeout),
             };
         }
         let engine_request = engine
@@ -1683,7 +1683,13 @@ impl Searcher {
             .map_err(|error| FailureKind::from(&error))?;
         let response = self
             .network
-            .fetch(engine_request, timeout, Some(&self.cache), engine.proxy())
+            .fetch_before(
+                engine_request,
+                timeout,
+                deadline,
+                Some(&self.cache),
+                engine.proxy(),
+            )
             .await
             .map_err(|error| {
                 tracing::debug!(engine = %engine.name(), %error, "engine request failed");
@@ -2343,6 +2349,16 @@ fn failure_kind_from_error_type(error_type: &str) -> FailureKind {
         "resting" => FailureKind::Resting,
         _ => FailureKind::Other,
     }
+}
+
+/// The answers that are ready by `deadline`; instant ones always are.
+async fn answers_before(
+    deadline: Instant,
+    answers: impl Future<Output = Vec<String>>,
+) -> Vec<String> {
+    tokio::time::timeout_at(deadline.into(), answers)
+        .await
+        .unwrap_or_default()
 }
 
 /// How long an engine may run, given the whole-search deadline.
@@ -4230,6 +4246,45 @@ mod orchestration_tests {
         assert_eq!(response.unresponsive_engines.len(), 1);
         assert_eq!(response.unresponsive_engines[0].error_type, "timeout");
         assert!(backup.queries.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_queued_offline_search_does_not_start_after_its_deadline() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (release, blocked) = std::sync::mpsc::channel::<()>();
+            let busy = tokio::task::spawn_blocking(move || blocked.recv());
+            let engine = FakeEngine::build("queued", &["general"], 1, false);
+            let searcher = searcher(vec![engine.clone()]);
+            let mut request = SearchRequest::new(query("cats", &searcher.registry));
+            request.timeout_limit = Some(0.1);
+            let response = searcher.search(request).await;
+            assert_eq!(response.unresponsive_engines[0].error_type, "timeout");
+
+            drop(release);
+            let _ = busy.await.unwrap();
+            // The pool has one thread: this runs after anything still queued.
+            tokio::task::spawn_blocking(|| ()).await.unwrap();
+            assert!(engine.queries.lock().unwrap().is_empty());
+        });
+    }
+
+    #[tokio::test]
+    async fn answerers_may_not_outlive_the_search_deadline() {
+        let started = Instant::now();
+        let stalled = answers_before(
+            started + Duration::from_millis(50),
+            std::future::pending::<Vec<String>>(),
+        );
+        assert!(stalled.await.is_empty());
+        assert!(started.elapsed() < Duration::from_secs(1));
+
+        let instant = answers_before(started, std::future::ready(vec!["42".to_string()]));
+        assert_eq!(instant.await, ["42"]);
     }
 
     #[tokio::test]

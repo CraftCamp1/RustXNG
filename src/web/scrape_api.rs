@@ -24,6 +24,7 @@ use futures::StreamExt;
 use futures::stream::FuturesUnordered;
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 use super::AppState;
 use super::extract_api::{error, flag_enabled, url_argument};
@@ -46,10 +47,51 @@ const BATCH_CONCURRENCY: usize = 4;
 /// Whole-batch budget: the cost of one request must not grow with its URL
 /// count, the same reason `/research` runs under a deadline.
 const BATCH_DEADLINE: Duration = Duration::from_secs(60);
+/// Budget of one `GET /scrape` once it is admitted.
+const SCRAPE_DEADLINE: Duration = Duration::from_secs(60);
+/// Longest a request queues for a permit before it is refused.
+const PERMIT_WAIT: Duration = Duration::from_secs(5);
+/// `GET /scrape` requests in flight: each can hold a 4 MiB body while it waits
+/// for a parser. Batches have their own pool, so they cannot starve these.
+static SCRAPE_REQUESTS: Semaphore = Semaphore::const_new(4);
+/// `POST /scrape` requests in flight, with up to `BATCH_CONCURRENCY` pages each.
+static BATCH_REQUESTS: Semaphore = Semaphore::const_new(4);
 const DEFAULT_CHUNK_TOKENS: usize = 512;
 const DEFAULT_CHUNK_OVERLAP: usize = 64;
 /// Text each page keeps under a token budget before whole pages are dropped.
 const PAGE_FLOOR_CHARS: usize = 200;
+
+/// A permit, or `None` when none frees up within `wait`.
+async fn admit(permits: &Semaphore, wait: Duration) -> Option<SemaphorePermit<'_>> {
+    tokio::time::timeout(wait, permits.acquire())
+        .await
+        .ok()?
+        .ok()
+}
+
+fn too_busy() -> Response {
+    error(StatusCode::SERVICE_UNAVAILABLE, "the server is too busy")
+}
+
+/// Runs `work` under a permit and drops it, with its buffers, at `deadline`.
+async fn admitted(
+    permits: &Semaphore,
+    wait: Duration,
+    deadline: Duration,
+    work: impl Future<Output = Response>,
+) -> Response {
+    let Some(_permit) = admit(permits, wait).await else {
+        return too_busy();
+    };
+    tokio::time::timeout(deadline, work)
+        .await
+        .unwrap_or_else(|_| {
+            error(
+                StatusCode::GATEWAY_TIMEOUT,
+                &format!("the scrape did not finish within {}s", deadline.as_secs()),
+            )
+        })
+}
 
 /// An output format `/scrape` derives from the fetched document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -947,29 +989,32 @@ pub async fn scrape(
         include_fingerprint: flag_enabled(&params.include_fingerprint),
         chunking: Chunking::new(params.chunk_tokens, params.chunk_overlap, tokenizer),
     };
-    let result = scrape_one(
-        &state.searcher.page_reader,
-        &url,
-        &options,
-        &language,
-        &conditional,
-    )
-    .await;
-    if result.status == "ok" || result.status == "not_modified" {
-        budgeted_response(vec![result], 1, budget, options.chunking, single_result).await
-    } else {
-        (
-            StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({
-                "error": result
-                    .error
-                    .as_deref()
-                    .unwrap_or("the page could not be scraped"),
-                "error_kind": result.error_kind,
-            })),
+    let work = async {
+        let result = scrape_one(
+            &state.searcher.page_reader,
+            &url,
+            &options,
+            &language,
+            &conditional,
         )
-            .into_response()
-    }
+        .await;
+        if result.status == "ok" || result.status == "not_modified" {
+            budgeted_response(vec![result], 1, budget, options.chunking, single_result).await
+        } else {
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({
+                    "error": result
+                        .error
+                        .as_deref()
+                        .unwrap_or("the page could not be scraped"),
+                    "error_kind": result.error_kind,
+                })),
+            )
+                .into_response()
+        }
+    };
+    admitted(&SCRAPE_REQUESTS, PERMIT_WAIT, SCRAPE_DEADLINE, work).await
 }
 
 /// The one page of a single scrape, flagged when the budget cut it.
@@ -1110,6 +1155,9 @@ pub async fn scrape_batch(
         Ok(conditional) => conditional,
         Err(message) => return error(StatusCode::BAD_REQUEST, &message),
     };
+    let Some(_permit) = admit(&BATCH_REQUESTS, PERMIT_WAIT).await else {
+        return too_busy();
+    };
     // One fetch per distinct URL: `canonical` maps each slot to the index
     // of the URL's first occurrence, so a repeated entry shares the fetch.
     let mut first_of: std::collections::HashMap<String, usize> =
@@ -1120,7 +1168,7 @@ pub async fn scrape_batch(
         .enumerate()
         .map(|(index, url)| *first_of.entry(url.trim().to_string()).or_insert(index))
         .collect();
-    let semaphore = Arc::new(tokio::sync::Semaphore::new(BATCH_CONCURRENCY));
+    let semaphore = Arc::new(Semaphore::new(BATCH_CONCURRENCY));
     let mut pending = FuturesUnordered::new();
     for (index, url) in request.urls.iter().enumerate() {
         if canonical[index] != index {
@@ -1194,6 +1242,42 @@ pub async fn scrape_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn json_error(response: Response) -> (StatusCode, serde_json::Value) {
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    #[tokio::test]
+    async fn saturated_scrapes_are_refused_before_they_start() {
+        let permits = Semaphore::new(1);
+        let held = admit(&permits, Duration::ZERO).await.unwrap();
+        let wait = Duration::from_millis(20);
+        let second = Duration::from_secs(1);
+        let refused = admitted(&permits, wait, second, async {
+            panic!("refused work must not run")
+        });
+        let (status, body) = json_error(refused.await).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["error"], "the server is too busy");
+        drop(held);
+        let served = admitted(&permits, wait, second, async { "ok".into_response() });
+        assert_eq!(served.await.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn a_stalled_scrape_ends_at_its_deadline_and_frees_its_permit() {
+        let permits = Semaphore::new(1);
+        let wait = Duration::from_millis(20);
+        let stalled = admitted(&permits, wait, wait, std::future::pending());
+        let (status, body) = json_error(stalled.await).await;
+        assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(body["error_kind"], "timeout");
+        assert_eq!(permits.available_permits(), 1);
+    }
 
     #[test]
     fn formats_default_to_markdown_and_reject_unknown_names() {

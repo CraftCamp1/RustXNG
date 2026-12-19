@@ -19,7 +19,6 @@ mod ssrf_tests;
 
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -30,7 +29,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
 use serde::Serialize;
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 
 use crate::aggregator::Searcher;
 use crate::results::SearchResult;
@@ -92,29 +91,24 @@ const MAX_REQUEST_BODY: usize = 64 * 1024;
 /// The deadline applies only while the body is read, never to a response stream.
 pub const REQUEST_BODY_READ_TIMEOUT: Duration = Duration::from_secs(15);
 
-#[derive(Debug)]
-struct RequestBodyTimeout;
+const BODY_TIMEOUT_MESSAGE: &str = "request body read timed out";
 
-impl std::fmt::Display for RequestBodyTimeout {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("request body read timed out")
-    }
-}
-
-impl std::error::Error for RequestBodyTimeout {}
-
+/// A request body that reports its deadline and then stays pending.
+///
+/// The handler is dropped instead of seeing a read error, so it can neither
+/// answer nor count a status for a request that ends in a 408.
 struct BodyReadTimeoutStream {
     inner: axum::body::BodyDataStream,
     sleep: Pin<Box<tokio::time::Sleep>>,
-    timed_out: Arc<AtomicBool>,
+    expired: Option<oneshot::Sender<()>>,
 }
 
 impl BodyReadTimeoutStream {
-    fn new(body: axum::body::Body, timeout: Duration, timed_out: Arc<AtomicBool>) -> Self {
+    fn new(body: axum::body::Body, timeout: Duration, expired: oneshot::Sender<()>) -> Self {
         Self {
             inner: body.into_data_stream(),
             sleep: Box::pin(tokio::time::sleep(timeout.max(Duration::from_millis(1)))),
-            timed_out,
+            expired: Some(expired),
         }
     }
 }
@@ -124,44 +118,40 @@ impl futures::Stream for BodyReadTimeoutStream {
 
     fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.as_mut().get_mut();
-        if this.timed_out.load(Ordering::Relaxed) {
-            return Poll::Ready(None);
+        if this.expired.is_none() {
+            return Poll::Pending;
         }
         if this.sleep.as_mut().poll(context).is_ready() {
-            this.timed_out.store(true, Ordering::Relaxed);
-            return Poll::Ready(Some(Err(axum::Error::new(RequestBodyTimeout))));
+            if let Some(expired) = this.expired.take() {
+                let _ = expired.send(());
+            }
+            return Poll::Pending;
         }
         futures::Stream::poll_next(Pin::new(&mut this.inner), context)
     }
 }
 
-fn with_body_read_deadline(
-    request: axum::extract::Request,
-    timeout: Duration,
-) -> (axum::extract::Request, Arc<AtomicBool>) {
-    use axum::body::HttpBody as _;
-
-    let timed_out = Arc::new(AtomicBool::new(false));
-    let (parts, body) = request.into_parts();
-    if body.is_end_stream() {
-        return (axum::extract::Request::from_parts(parts, body), timed_out);
-    }
-    let body =
-        axum::body::Body::from_stream(BodyReadTimeoutStream::new(body, timeout, timed_out.clone()));
-    (axum::extract::Request::from_parts(parts, body), timed_out)
-}
-
+/// Runs the handler; `None` when the request body missed its deadline.
 async fn run_with_body_read_deadline(
     request: axum::extract::Request,
     next: axum::middleware::Next,
     timeout: Duration,
-) -> Response {
-    let (request, timed_out) = with_body_read_deadline(request, timeout);
-    let response = next.run(request).await;
-    if timed_out.load(Ordering::Relaxed) {
-        return (StatusCode::REQUEST_TIMEOUT, "request body read timed out").into_response();
+) -> Option<Response> {
+    use axum::body::HttpBody as _;
+
+    if request.body().is_end_stream() {
+        return Some(next.run(request).await);
     }
-    response
+    let (expired, expiry) = oneshot::channel();
+    let request = request.map(|body| {
+        axum::body::Body::from_stream(BodyReadTimeoutStream::new(body, timeout, expired))
+    });
+    tokio::select! {
+        biased;
+        response = next.run(request) => Some(response),
+        // A body dropped in time closes the channel, which disables this branch.
+        Ok(()) = expiry => None,
+    }
 }
 
 /// The router of the instance.
@@ -172,10 +162,21 @@ pub fn router(state: AppState) -> Router {
 /// The router with an explicit request-body deadline, for tests and embedded use.
 pub fn router_with_body_read_timeout(state: AppState, body_read_timeout: Duration) -> Router {
     let mcp = if state.searcher.settings.mcp.http {
+        let metrics = state.searcher.metrics.clone();
         Some(
             mcp_http::router(state.clone()).layer(axum::middleware::from_fn(
-                move |request: axum::extract::Request, next: axum::middleware::Next| async move {
-                    run_with_body_read_deadline(request, next, body_read_timeout).await
+                move |request: axum::extract::Request, next: axum::middleware::Next| {
+                    let metrics = metrics.clone();
+                    async move {
+                        let response =
+                            run_with_body_read_deadline(request, next, body_read_timeout).await;
+                        response.unwrap_or_else(|| {
+                            // The dropped MCP handler counted nothing.
+                            let status = StatusCode::REQUEST_TIMEOUT;
+                            metrics.record_status(status.as_u16());
+                            validation_error(status, BODY_TIMEOUT_MESSAGE)
+                        })
+                    }
                 },
             )),
         )
@@ -225,7 +226,10 @@ pub fn router_with_body_read_timeout(state: AppState, body_read_timeout: Duratio
         .fallback(handlers::not_found)
         .layer(axum::middleware::from_fn(
             move |request: axum::extract::Request, next: axum::middleware::Next| async move {
-                run_with_body_read_deadline(request, next, body_read_timeout).await
+                let response = run_with_body_read_deadline(request, next, body_read_timeout).await;
+                response.unwrap_or_else(|| {
+                    (StatusCode::REQUEST_TIMEOUT, BODY_TIMEOUT_MESSAGE).into_response()
+                })
             },
         ))
         .layer(axum::extract::DefaultBodyLimit::max(MAX_REQUEST_BODY))
