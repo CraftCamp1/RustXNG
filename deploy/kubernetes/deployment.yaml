@@ -8,6 +8,7 @@
 #   kubectl create configmap rustxng-config --from-file=settings.toml=settings.toml
 # Secrets (secret_key, mcp.auth_token) belong in a Secret mounted over the
 # same path, or in envFrom. Never commit them.
+# Set [search].local_index_path = "/var/lib/rustxng/index-docs" in settings.toml.
 #
 # The index PVC `rustxng-index` must allow writes by uid/gid 10001 (the
 # image's `searxng` user); set fsGroup: 10001 below so Kubernetes handles it.

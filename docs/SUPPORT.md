@@ -7,7 +7,11 @@ artifact; "locally verified" means it was exercised on a maintainer machine
 outside CI. Rows marked CI/release are not additionally claimed as locally
 verified unless stated.
 
-## Server binary (rustxng, rustxng-index, rustxng-wikidump)
+## Server binary (rustxng)
+
+GitHub Releases provide platform downloads of `rustxng`. Install all three
+binaries (`rustxng`, `rustxng-index`, and `rustxng-wikidump`) with
+`cargo install rustxng --locked` or use the official container images.
 
 | Platform | Target | Status | Verified |
 | --- | --- | --- | --- |
@@ -32,7 +36,7 @@ verified unless stated.
 ## Notes
 
 - The container image is `debian:bookworm-slim`-based, runs as uid 10001,
-  and includes `ca-certificates` and Poppler. See [../deploy/README.md](../deploy/README.md)
+  and includes `ca-certificates`, Poppler, `curl`, and `bzip2`. See [../deploy/README.md](../deploy/README.md)
   for Compose/systemd/Kubernetes deployment.
 - End-of-life: each minor release line is supported until the next minor
   release; security fixes land on the latest minor only. See

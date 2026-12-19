@@ -80,8 +80,8 @@ encoding_rs = "0.8.35"
 
 [features]
 default = []
-# Database backed engines (postgresql, mysql, mariadb, sqlite, mongodb).
-# Disable with --no-default-features for a smaller binary.
+# Opt in with --features db-engines.
+# Enables postgres, mysql, rusqlite, mongodb, and bson.
 db-engines = ["dep:postgres", "dep:mysql", "dep:rusqlite", "dep:mongodb", "dep:bson"]
 
 

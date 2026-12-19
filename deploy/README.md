@@ -1,9 +1,7 @@
 # RustXNG deployment kit
 
-Production deployment options for a self-hosted RustXNG instance. All of them
-run the release image `ghcr.io/rustxng/rustxng:latest` as a non-root user,
-bind the listener to loopback by default, and expose `/healthz` and `/readyz`
-for probes.
+Production deployment options for a self-hosted RustXNG instance. Each runs
+RustXNG as a non-root user and exposes `/healthz` and `/readyz` for probes.
 
 | Option | Files | Best for |
 | --- | --- | --- |
@@ -15,22 +13,29 @@ for probes.
 
 ## Docker Compose
 
+Copy the settings with `search.local_index_path` set to the mounted volume.
+Set `secret_key` and review the enabled engines before starting Compose.
+
 ```bash
-cp settings.toml deploy/settings.toml        # edit: secret_key, engines, index path
+sed 's|^local_index_path = .*|local_index_path = "/var/lib/rustxng/index-docs"|' \
+  settings.toml > deploy/settings.toml
 install -d -o 10001 -g 10001 deploy/data      # writable index volume (uid of the image user)
-# In deploy/settings.toml set: [search] local_index_path = "/var/lib/rustxng/index-docs"
 docker compose -f deploy/docker-compose.yml up -d
 docker compose -f deploy/docker-compose.yml ps   # "healthy" once /healthz answers
 ```
 
-The Compose file publishes `127.0.0.1:29483:29483` only, mounts the settings
+Compose binds RustXNG to `0.0.0.0` inside the container and publishes the port
+on host loopback at `127.0.0.1:29483:29483`. It mounts the settings
 read-only, keeps the index in `./data`, sets `no-new-privileges:true`, drops
 all capabilities, runs the container read-only (tmpfs `/tmp`), and limits
 resources to 512 MiB / 2 CPUs. The healthcheck runs
 [healthcheck.sh](healthcheck.sh), which probes `/healthz` (must be 200) and
-`/readyz` (200 or 503) without needing curl in the slim image.
+`/readyz` (200 or 503).
 
 ## Docker / Podman single container
+
+In `settings.toml`, set `local_index_path = "/var/lib/rustxng/index-docs"`
+under `[search]` to use the mounted data directory.
 
 ```bash
 install -d -o 10001 -g 10001 ./rustxng-data
@@ -43,7 +48,7 @@ docker run -d --name rustxng \
   -v "$PWD/rustxng-data:/var/lib/rustxng" \
   -e SEARXNG_SETTINGS_PATH=/app/settings.toml \
   --memory 512m --cpus 2 \
-  ghcr.io/rustxng/rustxng:latest --bind 127.0.0.1 --port 29483
+  ghcr.io/rustxng/rustxng:latest --bind 0.0.0.0 --port 29483
 ```
 
 ## systemd
@@ -55,15 +60,20 @@ sudo install -m 0640 settings.toml /etc/rustxng/settings.toml
 sudo systemctl daemon-reload && sudo systemctl enable --now rustxng
 ```
 
-The unit uses `DynamicUser=yes`, `ProtectSystem=strict`, `ProtectHome=yes`,
+systemd loads the root-owned settings file with `LoadCredential=` and passes
+the service a read-only copy at `%d/settings.toml`. The unit uses
+`DynamicUser=yes`, `ProtectSystem=strict`, `ProtectHome=yes`,
 `PrivateTmp=yes`, `NoNewPrivileges=yes`, and only `/var/lib/rustxng` is
 writable (`ReadWritePaths`). It stops with `SIGTERM` and waits up to 15 s for
 in-flight requests to drain, and caps memory at 512 MiB.
 
 ## Kubernetes
 
+Set `search.local_index_path` to the mounted PVC when creating the ConfigMap.
+
 ```bash
-kubectl create configmap rustxng-config --from-file=settings.toml=settings.toml
+sed 's|^local_index_path = .*|local_index_path = "/var/lib/rustxng/index-docs"|' \
+  settings.toml | kubectl create configmap rustxng-config --from-file=settings.toml=/dev/stdin
 # create a PVC named rustxng-index (writable by uid/gid 10001, see fsGroup in the Deployment)
 kubectl apply -f deploy/kubernetes/deployment.yaml \
   -f deploy/kubernetes/service.yaml \

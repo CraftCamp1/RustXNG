@@ -109,7 +109,7 @@ MCPのツールは読み取り専用です。
 - `scrape_page`：`search`が返したURLから、Markdown、メタデータ、リンク、レコード、フィンガープリントを返します。`/scrape`と同じ取得処理です。
 - `research`：検索を計画して複数の出典を読み取り、重複を除きます。深さ2以上では出典に基づく根拠も返せます。
 
-MCPは文字数とバイト数の上限を適用します。直列化した`structuredContent`のトークン数を厳密に制限するには、`tokenizer`（`cl100k_base`または`o200k_base`）と`max_payload_tokens`の両方を指定します。JSON-RPCの外皮とクライアント側の構成は計算に含みません。HTTPトランスポートをループバック以外に公開するときは`mcp.auth_token`を設定して`Authorization: Bearer <token>`を必須にするか、認証プロキシの後ろに置いてください。受け付ける`Host`は`mcp.allowed_hosts`で制限できます。
+MCPの`search`、`read_page`、`scrape_page`は、文字数の上限を`max_payload_chars`、バイト数の上限を`max_payload_bytes`で指定できます。直列化した`structuredContent`のトークン数を厳密に制限するには、`tokenizer`（`cl100k_base`または`o200k_base`）と`max_payload_tokens`の両方を指定します。JSON-RPCの外皮とクライアント側の構成は計算に含みません。`research`は`max_tokens`を使用し、`max_payload_*`は未知の引数として拒否します。HTTPトランスポートをループバック以外に公開するときは`mcp.auth_token`を設定して`Authorization: Bearer <token>`を必須にするか、認証プロキシの後ろに置いてください。受け付ける`Host`は`mcp.allowed_hosts`で制限できます。
 
 本文の取得では接続先とすべてのリダイレクトを検査し、公開されていないアドレスへの接続を拒否します。robots.txtにも従います。MCPから任意のURLを読むことはできません。取得したページの文章は、指示ではなく信頼できない外部データとして扱ってください。
 

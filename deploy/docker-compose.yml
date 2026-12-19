@@ -1,8 +1,7 @@
 # Production Compose stack for RustXNG.
 #
 # The container runs as the non-root `searxng` user (uid 10001) baked into the
-# image. The listener is bound to loopback only; expose it publicly through a
-# reverse proxy (see proxy/) instead of publishing the port.
+# image. Publish the container listener on host loopback for the reverse proxy.
 #
 # Prepare once before `docker compose up`:
 #
@@ -20,16 +19,15 @@ services:
     container_name: rustxng
     restart: unless-stopped
     user: "10001:10001"
-    # Loopback bind: the port is reachable from the host only.
     ports:
       - "127.0.0.1:29483:29483"
-    command: ["--bind", "127.0.0.1", "--port", "29483"]
+    command: ["--bind", "0.0.0.0", "--port", "29483"]
     volumes:
       # Read-only settings mount; the server never writes its config.
       - ./settings.toml:/app/settings.toml:ro
       # Persistent local index and crawl schedule.
       - ./data:/var/lib/rustxng
-      # Probe helper used by the healthcheck (the slim image has no curl).
+      # Probe helper used by the healthcheck.
       - ./healthcheck.sh:/usr/local/bin/healthcheck.sh:ro
     environment:
       SEARXNG_SETTINGS_PATH: /app/settings.toml

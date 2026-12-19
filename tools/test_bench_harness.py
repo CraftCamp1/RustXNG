@@ -4,6 +4,7 @@ from __future__ import annotations
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS / ".." / "bench" / "harness"))
@@ -262,15 +263,43 @@ class FixtureContentTest(unittest.TestCase):
 
 
 class TokenCountTest(unittest.TestCase):
-    def test_estimate_fallback_when_tiktoken_missing(self):
-        if run.tiktoken is not None:
-            self.skipTest("tiktoken installed; estimate path not active")
-        self.assertEqual(run.count_tokens("x" * 40), 10)
+    def test_latency_preserves_http_json_for_token_probe(self):
+        body = '{ "query": "所有権", "text": "\\uD55C" }\n'
+        with patch.object(run.urllib.request, "urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value.read.return_value = body.encode()
+            latency, payloads = run.latency_probe(
+                "http://127.0.0.1:29483", [{"query": "所有権", "lang": "ja"}], 1)
 
-    def test_exact_count_when_tiktoken_installed(self):
-        if run.tiktoken is None:
-            self.skipTest("tiktoken not installed")
-        self.assertGreater(run.count_tokens("hello world, hello tokens"), 0)
+        self.assertEqual(latency["samples"], 1)
+        self.assertEqual(payloads, [body])
+        with patch.object(run, "run_probe_example",
+                          return_value={"search": [14], "scrape": [42], "scrape_error": None}
+                          ) as probe:
+            metrics, gap = run.token_metrics(
+                Path("bench_harness_probe"), payloads, "127.0.0.1:30000", ["fixture.html"])
+
+        probe.assert_called_once_with(Path("bench_harness_probe"), "tokens", {
+            "search_payloads": [body],
+            "scrape": {"replay": "127.0.0.1:30000", "files": ["fixture.html"]},
+        })
+        self.assertEqual(metrics, {"method": "rust-cl100k_base",
+                                   "search_mean_tokens": 14.0, "scrape_mean_tokens": 42.0})
+        self.assertIsNone(gap)
+
+    def test_missing_probe_does_not_report_estimates(self):
+        metrics, gap = run.token_metrics(None, ["{}"], "127.0.0.1:30000", [])
+        self.assertIsNone(metrics["search_mean_tokens"])
+        self.assertIsNone(metrics["scrape_mean_tokens"])
+        self.assertIn("not built", gap)
+
+    def test_scrape_failure_keeps_exact_search_count(self):
+        with patch.object(run, "run_probe_example",
+                          return_value={"search": [1], "scrape": [], "scrape_error": "fixture failed"}):
+            metrics, gap = run.token_metrics(
+                Path("bench_harness_probe"), ["{}"], "127.0.0.1:30000", ["fixture.html"])
+        self.assertEqual(metrics["search_mean_tokens"], 1.0)
+        self.assertIsNone(metrics["scrape_mean_tokens"])
+        self.assertEqual(gap, "fixture failed")
 
 
 if __name__ == "__main__":

@@ -54,18 +54,21 @@ const TERMINAL_DEMOS: {
       'robots.txt と全リダイレクト先の公開 IP を検証し、本文 Markdown・リンク・SHA-256 を抽出します。',
     captionEn:
       'Verifies robots.txt and public IPs across redirects, returning clean Markdown, links, and SHA-256.',
-    command: `curl -sG http://127.0.0.1:29483/scrape --data-urlencode 'url=https://tokio.rs/tokio/tutorial' -d formats=markdown`,
-    output: `status: ok (50 ms) · robots.txt: allowed · ip: public
-sha256: 25ddf291c8f04a1e7b93c4128aa40ef2
-
-# Hello Tokio
-
-Tokio is an asynchronous runtime for the Rust programming language.
-It provides the building blocks needed for writing networking applications.
-
-    let handle = tokio::spawn(async move {
-        process(socket).await;
-    });`,
+    command: `curl -sG http://127.0.0.1:29483/scrape \\
+  --data-urlencode 'url=https://tokio.rs/tokio/tutorial' \\
+  -d formats=markdown,links -d include_fingerprint=true`,
+    output: `{
+  "url": "https://tokio.rs/tokio/tutorial",
+  "status": "ok",
+  "elapsed_ms": 50,
+  "truncated": false,
+  "fetched_at": "2026-12-01T12:00:00Z",
+  "title": "Tutorial | Tokio",
+  "digest": "sha256:522671cf94be116857b19f7dd597ca143e14e14ad0b77f8c352480d636f1b60f",
+  "markdown": "# Tokio tutorial\\n\\nTokio is an asynchronous runtime for Rust.",
+  "links": ["https://tokio.rs/tokio/tutorial/spawning"],
+  "fingerprint": "18e03168ad0a065b"
+}`,
   },
   {
     id: 'research',
@@ -105,7 +108,8 @@ tools: search, read_page, scrape_page, research
 -> call search { query: "tokio task spawn", limit: 5 }
 <- 5 results (snippets <= 500 chars) · offset 0
 
--> call read_page { url: "https://tokio.rs/tokio/tutorial/spawning", max_chars: 4000,
+-> call read_page { url: "https://tokio.rs/tokio/tutorial/spawning",
+                    query: "tokio task spawn", max_chars: 4000,
                     tokenizer: "cl100k_base", max_payload_tokens: 4000 }
 <- 3 passages · 1,180 tokens / 4,000 · next_offset: 4000
 

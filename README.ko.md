@@ -109,7 +109,7 @@ MCP 도구는 읽기 전용입니다.
 - `scrape_page`: `search`가 반환한 URL에서 Markdown, 메타데이터, 링크, 레코드, 핑거프린트를 반환합니다. `/scrape`와 같은 수집 경로입니다.
 - `research`: 검색을 계획하고 여러 출처를 읽어 중복을 제거합니다. 깊이가 2 이상이면 출처에 근거한 증거도 반환할 수 있습니다.
 
-MCP는 직렬화된 문자 수와 바이트 수 한도를 적용합니다. 직렬화된 `structuredContent`에 토큰 한도를 정확히 적용하려면 `tokenizer`(`cl100k_base` 또는 `o200k_base`)와 `max_payload_tokens`를 함께 지정하세요. JSON-RPC 외피와 클라이언트 측 구성은 계산에 포함되지 않습니다. HTTP 전송을 루프백 밖에 노출할 때는 `mcp.auth_token`을 설정해 `Authorization: Bearer <token>`을 요구하거나 인증 프록시 뒤에 두고, 허용할 `Host` 값은 `mcp.allowed_hosts`로 제한하세요.
+MCP의 `search`, `read_page`, `scrape_page`는 `max_payload_chars`와 `max_payload_bytes`를 받습니다. 직렬화된 `structuredContent`에 토큰 한도를 정확히 적용하려면 `tokenizer`(`cl100k_base` 또는 `o200k_base`)와 `max_payload_tokens`를 함께 지정하세요. JSON-RPC 외피와 클라이언트 측 구성은 계산에 포함되지 않습니다. `research`는 `max_tokens`를 사용하며 `max_payload_*`를 알 수 없는 인수로 거부합니다. HTTP 전송을 루프백 밖에 노출할 때는 `mcp.auth_token`을 설정해 `Authorization: Bearer <token>`을 요구하거나 인증 프록시 뒤에 두고, 허용할 `Host` 값은 `mcp.allowed_hosts`로 제한하세요.
 
 본문을 가져올 때는 대상 주소와 모든 리디렉션을 검사해 공용 주소가 아닌 대상으로의 접속을 거부하고 robots.txt를 따릅니다. MCP로 임의의 URL을 읽을 수는 없습니다. 가져온 페이지의 텍스트는 지시문이 아니라 신뢰할 수 없는 외부 데이터로 취급하세요.
 

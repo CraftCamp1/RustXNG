@@ -1,6 +1,8 @@
 # CLI reference
 
-Three binaries ship in every release (and in the container image):
+Platform downloads on GitHub Releases contain the `rustxng` server.
+`cargo install rustxng --locked` and the official container images provide
+all three binaries.
 
 | Binary | Purpose |
 | --- | --- |
@@ -32,7 +34,8 @@ rustxng mcp [--profile NAME] [--config FILE]     serve MCP tools on stdin/stdout
 | `-v`, `--version` | print the version |
 | `-h`, `--help` | print help |
 
-`--flag value` and `--flag=value` are both accepted for the valued flags.
+Pass the listen address as `--bind 127.0.0.1`. `--config`, `--profile`,
+and `--port` also accept the `--flag=value` form.
 
 ### Profiles
 
@@ -62,8 +65,8 @@ rustxng mcp [--profile NAME] [--config FILE]     serve MCP tools on stdin/stdout
 | Code | Meaning |
 | --- | --- |
 | 0 | success (including `--check-engines` probes that failed; those are reported in the output) |
-| 1 | runtime failure (server did not start, update/install failed) |
-| 2 | usage error or invalid configuration (unknown flag, bad `--profile`, settings rejected) |
+| 1 | unreadable or invalid settings, startup failure, or update/install failure |
+| 2 | CLI usage error (unknown flag, missing argument, or invalid profile) |
 
 ## rustxng-index
 

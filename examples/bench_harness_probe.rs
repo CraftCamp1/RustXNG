@@ -1,27 +1,37 @@
 //! Deterministic offline probes for `bench/harness/run.py` (ROADMAP 8.2).
 //!
-//!   cargo run --example bench_harness_probe -- quality INDEX PROBE.json
+//!   cargo run --example bench_harness_probe -- quality PROBE.json
 //!   cargo run --example bench_harness_probe -- extract PROBE.json
 //!   cargo run --example bench_harness_probe -- citation PROBE.json
 //!   cargo run --example bench_harness_probe -- conflicts PROBE.json
+//!   cargo run --example bench_harness_probe -- tokens PROBE.json
 //!
 //! `quality` ranks a fixed query set against a local index without any
 //! network; `extract` runs the release content extractor over HTML strings;
 //! `citation` and `conflicts` drive the evidence module over probe JSON read
 //! from the named file. Every run is deterministic for a fixed index and
 //! probe file.
+use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Instant;
 
+use axum::body::{Body, to_bytes};
+use axum::http::Request;
+use rustxng::aggregator::Searcher;
+use rustxng::budget::PayloadTokenizer;
 use rustxng::content;
 use rustxng::engine::EngineItem;
 use rustxng::evidence::{
     SourceDocument, SourceTimestamps, compare_and_detect_conflicts, evaluate_independence,
     extract_paragraphs, verify_quote,
 };
+use rustxng::fetch::PageReader;
 use rustxng::localindex::LocalIndex;
 use rustxng::results::{ResultContainer, SearchResult, query_terms};
-use rustxng::settings::Settings;
+use rustxng::settings::{LimiterSettings, Settings};
+use rustxng::web::{AppState, router};
+use serde::Deserialize;
+use tower::ServiceExt;
 
 fn read_json(path: &str) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     Ok(serde_json::from_str(&std::fs::read_to_string(path)?)?)
@@ -170,11 +180,99 @@ fn run_conflicts(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[derive(Deserialize)]
+struct TokenProbe {
+    search_payloads: Vec<String>,
+    scrape: Option<ScrapeFixtures>,
+}
+
+#[derive(Deserialize)]
+struct ScrapeFixtures {
+    replay: SocketAddr,
+    files: Vec<String>,
+}
+
+async fn scrape_tokens(fixtures: ScrapeFixtures) -> Result<Vec<usize>, Box<dyn std::error::Error>> {
+    if !fixtures.replay.ip().is_loopback() {
+        return Err("scrape fixtures require a loopback replay server".into());
+    }
+
+    let mut settings = Settings::defaults();
+    settings.engines.clear();
+    settings.search.local_index_path.clear();
+    settings.search.wikipedia_index_path.clear();
+    settings.server.limiter = LimiterSettings::Enabled(false);
+    let mut searcher = Searcher::new(settings)?;
+    let host = "bench-fixtures.invalid";
+    searcher.page_reader = PageReader::new(
+        &searcher.settings.outgoing,
+        &[(host.to_owned(), fixtures.replay)],
+    )?;
+    let app = router(AppState::new(searcher));
+    let base = url::Url::parse(&format!("http://{host}:{}/pages/", fixtures.replay.port()))?;
+    let mut counts = Vec::with_capacity(fixtures.files.len());
+    for file in fixtures.files {
+        let mut url = base.clone();
+        url.path_segments_mut()
+            .map_err(|_| "invalid replay URL")?
+            .pop_if_empty()
+            .push(&file);
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("url", url.as_str())
+            .finish();
+        let request = Request::builder()
+            .uri(format!("/scrape?{query}"))
+            .body(Body::empty())?;
+        let response = app.clone().oneshot(request).await?;
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1024 * 1024).await?;
+        let body = std::str::from_utf8(&bytes)?;
+        if !status.is_success() {
+            return Err(format!("/scrape fixture {file} returned {status}: {body}").into());
+        }
+        counts.push(PayloadTokenizer::Cl100kBase.count(body));
+    }
+    Ok(counts)
+}
+
+fn run_tokens(path: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let probe: TokenProbe = serde_json::from_reader(std::fs::File::open(path)?)?;
+    let tokenizer = PayloadTokenizer::Cl100kBase;
+    let search_counts: Vec<_> = probe
+        .search_payloads
+        .iter()
+        .map(|payload| tokenizer.count(payload))
+        .collect();
+    let scrape_counts = if let Some(fixtures) = probe.scrape {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(scrape_tokens(fixtures))
+            .map_err(|error| error.to_string())
+    } else {
+        Ok(Vec::new())
+    };
+    let (scrape_counts, scrape_error) = match scrape_counts {
+        Ok(counts) => (counts, None),
+        Err(error) => (Vec::new(), Some(error)),
+    };
+    println!(
+        "{}",
+        serde_json::json!({
+            "search": search_counts,
+            "scrape": scrape_counts,
+            "scrape_error": scrape_error
+        })
+    );
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     if args.len() != 3 {
         return Err(
-            "usage: bench_harness_probe <quality|extract|citation|conflicts> PROBE.json".into(),
+            "usage: bench_harness_probe <quality|extract|citation|conflicts|tokens> PROBE.json"
+                .into(),
         );
     }
     match args[1].as_str() {
@@ -182,6 +280,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "extract" => run_extract(&args[2]),
         "citation" => run_citation(&args[2]),
         "conflicts" => run_conflicts(&args[2]),
+        "tokens" => run_tokens(&args[2]),
         other => Err(format!("unknown probe: {other}").into()),
     }
 }

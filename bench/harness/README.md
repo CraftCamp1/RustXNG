@@ -6,7 +6,7 @@ from the fixtures in `fixtures/`.
 
 ```sh
 # build once (the harness needs the binary, rustxng-index and the probe example)
-env -u LD_LIBRARY_PATH cargo build --locked \
+env -u LD_LIBRARY_PATH cargo build --locked --release \
     --bin rustxng --bin rustxng-index --example bench_harness_probe
 
 # full evaluation table
@@ -16,7 +16,7 @@ python3 bench/harness/run.py --scenario full \
 
 # quick pass for CI, gated on floors.toml
 python3 bench/harness/run.py --scenario quick \
-    --binary target/debug/rustxng \
+    --binary target/release/rustxng \
     --out bench/harness/result.json --check-floors
 ```
 
@@ -35,7 +35,7 @@ python3 bench/harness/run.py --scenario quick \
 | Multilingual | per-language nDCG@10 / MRR@10 / P@10 / Recall@10 | same probe, EN/JA/KO slices |
 | Deduplication | Precision / Recall | labeled duplicate/non-duplicate URL pairs (AMP, print, mobile-style markers, tracking params, www mirror, distinct pages) indexed as documents; a pair counts as merged when at most one variant appears in the returned results |
 | Content extraction | Retention / Noise ratio | the release extractor (`content::main_markdown`, run by the probe example) over loopback pages served by the replay server; retention = share of essential strings present, noise = share of noise markers leaked |
-| AI efficiency | tokens per search / scrape response | exact `tiktoken` cl100k_base counts when installed, otherwise a documented chars/4 estimate |
+| AI efficiency | tokens per search / scrape response | exact `cl100k_base` counts of the serialized JSON bodies returned by `/search` and `/scrape` |
 | Citation quality | verification accuracy, conflict-detection accuracy | the Rust evidence module (`verify_quote`, `compare_and_detect_conflicts`) over grounded passages served by the replay server; the probe extracts the source text with the release extractor before verifying |
 
 ## Honest metric definitions
@@ -55,11 +55,12 @@ python3 bench/harness/run.py --scenario quick \
 - The **timeout probe** calls the replay server's `/slow` endpoint (5s
   delay) with a 1s client budget and must time out; it measures the
   harness-side deterministic timeout handling. The report also records
-  `loopback_scrape_guard`: scraping a loopback URL through the server is
-  refused by the SSRF guard by design, so the offline harness never asks
-  the binary to fetch loopback pages.
-- **Token counts** are exact only when `tiktoken` is installed; the report
-  states which method was used (`tokens.method`).
+  `loopback_scrape_guard`, the result of a separate request to scrape a
+  loopback URL through the standalone binary.
+- **Token counts** use RustXNG's embedded `cl100k_base` vocabulary. Search
+  samples come from the standalone server. The Rust probe calls the production
+  `/scrape` router with a fixture hostname mapped to the loopback replay
+  server. Both counts cover the original JSON body, excluding HTTP headers.
 - Latency/RPS/memory numbers are timing measurements of the host machine;
   only the quality metrics are fully deterministic. Rerun on the same
   machine before comparing.
@@ -86,12 +87,12 @@ performance changes. Tighten them only after freezing a baseline.
 
 ## Probes
 
-`examples/bench_harness_probe.rs` (`quality`, `extract`, `citation`,
-`conflicts` subcommands) runs the release ranking, extraction and evidence
-code directly. Without
-the example binary the runner still produces latency/throughput/extraction
-results and reports the affected metrics as `null` with a reason in
-`metric_gaps`.
+`examples/bench_harness_probe.rs` runs ranking, extraction, evidence, and
+token probes with the `quality`, `extract`, `citation`, `conflicts`, and
+`tokens` subcommands. Cargo places the release probe at
+`target/release/examples/bench_harness_probe`. The standalone server can
+still measure latency and throughput without the probe. Probe-dependent
+metrics are then reported as `null` with reasons in `metric_gaps`.
 
 ## Unit tests
 

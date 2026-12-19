@@ -4,7 +4,7 @@
 One command produces the full v0.80.0 evaluation table without any network:
 
     python3 bench/harness/run.py --scenario quick \
-        --binary target/debug/rustxng --out bench/harness/result.json
+        --binary target/release/rustxng --out bench/harness/result.json
     python3 bench/harness/run.py --scenario full \
         --binary target/release/rustxng --out bench/harness/result.json \
         --markdown bench/harness/result.md --check-floors
@@ -41,11 +41,6 @@ import urllib.request
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-
-try:  # optional exact tokenizer, the harness falls back to an estimate
-    import tiktoken
-except ImportError:  # pragma: no cover - environment dependent
-    tiktoken = None
 
 try:
     import tomllib
@@ -398,23 +393,25 @@ class RustXngServer:
             self.process.wait(timeout=10)
 
 
-def get_json(url: str, timeout: float = 10.0) -> tuple[dict, float, str | None]:
-    """GET a JSON endpoint; returns (payload, millis, error)."""
+def get_json(url: str, timeout: float = 10.0) -> tuple[str, float, str | None]:
+    """Return the original UTF-8 JSON body, elapsed milliseconds, and error."""
     request = urllib.request.Request(url, headers={"User-Agent": "rustxng-bench-harness"})
     started = time.perf_counter()
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             body = response.read()
     except urllib.error.HTTPError as error:
-        return {}, (time.perf_counter() - started) * 1000.0, f"HTTP {error.code}"
+        return "", (time.perf_counter() - started) * 1000.0, f"HTTP {error.code}"
     except Exception as error:  # noqa: BLE001 - reported as an error sample
-        return {}, (time.perf_counter() - started) * 1000.0, \
+        return "", (time.perf_counter() - started) * 1000.0, \
             f"{type(error).__name__}: {error}"
     millis = (time.perf_counter() - started) * 1000.0
     try:
-        return json.loads(body), millis, None
-    except json.JSONDecodeError:
-        return {}, millis, "invalid JSON"
+        payload = body.decode("utf-8")
+        json.loads(payload)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return "", millis, "invalid JSON"
+    return payload, millis, None
 
 
 # --------------------------------------------------------------------------
@@ -461,13 +458,16 @@ def locate_probe_example(binary: Path) -> Path | None:
 
 
 def run_probe_example(example: Path, subcommand: str, payload: dict) -> dict:
-    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json", delete=False) as handle:
         json.dump(payload, handle, ensure_ascii=False)
         probe_path = handle.name
+    env = clean_env()
+    if subcommand == "tokens":
+        env = {key: value for key, value in env.items() if not key.lower().endswith("_proxy")}
     try:
         result = subprocess.run(
             [str(example), subcommand, probe_path],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=clean_env(),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
         )
         if result.returncode != 0:
             raise RuntimeError(result.stderr.decode(errors="replace").strip())
@@ -556,25 +556,23 @@ def scrape_error_kind(server_base: str, url: str) -> tuple[str | None, str | Non
 
 
 def extraction_probe(replay_base: str, example: Path | None,
-                     fixture: dict) -> tuple[dict | None, list[int], str | None]:
+                     fixture: dict) -> tuple[dict | None, str | None]:
     if example is None:
-        return None, [], "probe example bench-harness-probe not built"
+        return None, "probe example bench-harness-probe not built"
     cases = []
     for entry in fixture["pages"]:
         html, error = fetch_text(f"{replay_base}/pages/{entry['file']}")
         if html is None:
-            return None, [], f"{entry['id']}: {error}"
+            return None, f"{entry['id']}: {error}"
         cases.append({"id": entry["id"], "html": html})
     try:
         output = run_probe_example(example, "extract", {"cases": cases})
     except Exception as error:  # noqa: BLE001
-        return None, [], str(error)
+        return None, str(error)
     markdown_by_id = {row["id"]: row["markdown"] for row in output["cases"]}
     pages = []
-    token_counts = []
     for entry in fixture["pages"]:
         text = markdown_by_id.get(entry["id"], "")
-        token_counts.append(count_tokens(text))
         pages.append({
             "id": entry["id"],
             "essential_hits": sum(1 for needle in entry["essential"] if needle in text),
@@ -582,7 +580,7 @@ def extraction_probe(replay_base: str, example: Path | None,
             "noise_hits": sum(1 for needle in entry["noise"] if needle in text),
             "noise_total": len(entry["noise"]),
         })
-    return extraction_metrics(pages), token_counts, None
+    return extraction_metrics(pages), None
 
 
 def citation_probes(replay_base: str, example: Path | None,
@@ -623,11 +621,11 @@ def citation_probes(replay_base: str, example: Path | None,
 # Load runner
 # --------------------------------------------------------------------------
 
-def latency_probe(server_base: str, queries: list[dict], rounds: int) -> tuple[dict, list[int]]:
+def latency_probe(server_base: str, queries: list[dict], rounds: int) -> tuple[dict, list[str]]:
     samples: list[float] = []
     errors = 0
     by_lang: dict[str, list[float]] = {lang: [] for lang in LANGS}
-    token_counts: list[int] = []
+    payloads: list[str] = []
     for _ in range(rounds):
         for query in queries:
             url = server_base + "/search?" + urllib.parse.urlencode({
@@ -639,7 +637,7 @@ def latency_probe(server_base: str, queries: list[dict], rounds: int) -> tuple[d
                 continue
             samples.append(millis)
             by_lang[query["lang"]].append(millis)
-            token_counts.append(count_tokens(json.dumps(payload)))
+            payloads.append(payload)
 
     def summary(values: list[float]) -> dict:
         return {
@@ -653,7 +651,7 @@ def latency_probe(server_base: str, queries: list[dict], rounds: int) -> tuple[d
         **summary(samples),
         "errors": errors,
         "by_lang": {lang: summary(values) for lang, values in by_lang.items()},
-    }, token_counts
+    }, payloads
 
 
 def throughput_probe(server_base: str, queries: list[dict], concurrency: int,
@@ -718,17 +716,26 @@ def read_proc_metrics(pid: int) -> tuple[dict, dict | None]:
 # Token counting
 # --------------------------------------------------------------------------
 
-_TOKENIZER = None
+def token_metrics(example: Path | None, search_payloads: list[str],
+                  replay: str, files: list[str]) -> tuple[dict, str | None]:
+    metrics = {"method": None, "search_mean_tokens": None, "scrape_mean_tokens": None}
+    if example is None:
+        return metrics, "probe example bench_harness_probe not built"
+    try:
+        output = run_probe_example(example, "tokens", {
+            "search_payloads": search_payloads,
+            "scrape": {"replay": replay, "files": files},
+        })
+    except Exception as error:  # noqa: BLE001 - reported as a metric gap
+        return metrics, str(error)
 
-
-def count_tokens(text: str) -> int:
-    """Exact cl100k count when tiktoken is installed, else len/4 estimate."""
-    global _TOKENIZER
-    if tiktoken is not None:
-        if _TOKENIZER is None:
-            _TOKENIZER = tiktoken.get_encoding("cl100k_base")
-        return len(_TOKENIZER.encode(text, disallowed_special=()))
-    return max(1, round(len(text) / 4))
+    metrics["method"] = "rust-cl100k_base"
+    for endpoint in ("search", "scrape"):
+        counts = output[endpoint]
+        if counts:
+            metrics[f"{endpoint}_mean_tokens"] = round(sum(counts) / len(counts), 1)
+    return metrics, output["scrape_error"] or (
+        "no successful /search responses" if not search_payloads else None)
 
 
 # --------------------------------------------------------------------------
@@ -792,7 +799,7 @@ def markdown_report(scenario: str, metrics: dict) -> str:
         f"{fmt(extraction.get('retention'))} / {fmt(extraction.get('noise_ratio'))} |",
         f"| AI efficiency | Tokens per search / scrape response | "
         f"{fmt(tokens.get('search_mean_tokens'))} / "
-        f"{fmt(tokens.get('scrape_mean_tokens'))} ({tokens.get('method')}) |",
+        f"{fmt(tokens.get('scrape_mean_tokens'))} ({fmt(tokens.get('method'))}) |",
         f"| Citation quality | Verification accuracy / conflict accuracy | "
         f"{fmt(citation.get('accuracy'))} / {fmt(citation.get('conflict_accuracy'))} |",
     ]
@@ -856,7 +863,7 @@ def main() -> int:
     example = locate_probe_example(binary)
     if example is None:
         print("note: examples/bench-harness-probe not built; ranking/dedup/citation "
-              "metrics are reported as null (cargo build --example bench_harness_probe)")
+              "and token metrics are unavailable (cargo build --example bench_harness_probe)")
     else:
         print(f"probe example: {example}")
 
@@ -870,12 +877,12 @@ def main() -> int:
 
         quality, quality_error = quality_metrics(example, index_dir, multilingual)
         dedup, dedup_error = dedup_metrics(example, index_dir, pairs)
-        extraction_result, scrape_tokens, extraction_error = extraction_probe(
+        extraction_result, extraction_error = extraction_probe(
             replay.base, example, extraction)
         citation_result, citation_error = citation_probes(
             replay.base, example, citation)
 
-        latency, token_counts = latency_probe(
+        latency, search_payloads = latency_probe(
             server.base, multilingual["queries"], scenario["latency_rounds"])
 
         cpu_before = read_proc_metrics(server.process.pid)[1]
@@ -906,6 +913,9 @@ def main() -> int:
         guard_kind, _ = scrape_error_kind(
             server.base, f"{replay.base}/slow?delay=0.1")
         timeout_probe["loopback_scrape_guard"] = guard_kind
+        tokens, token_error = token_metrics(
+            example, search_payloads, replay.base.removeprefix("http://"),
+            [entry["file"] for entry in extraction["pages"]])
 
     finally:
         if server is not None:
@@ -913,10 +923,6 @@ def main() -> int:
         replay.stop()
     workdir_holder.cleanup()
 
-    search_mean = round(sum(token_counts) / len(token_counts), 1) if token_counts else 0.0
-    scrape_mean = round(sum(scrape_tokens) / len(scrape_tokens), 1) if scrape_tokens else 0.0
-    tokenizer_method = ("tiktoken-cl100k_base" if tiktoken is not None
-                        else "chars/4 estimate")
     metrics = {
         "schema": 1,
         "scenario": args.scenario,
@@ -929,12 +935,12 @@ def main() -> int:
             "python": sys.version.split()[0],
             "platform": platform.platform(),
             "cpus": os.cpu_count(),
-            "tokenizer_method": tokenizer_method,
+            "tokenizer_method": tokens["method"],
         },
         "metric_gaps": {
             key: value for key, value in {
                 "quality": quality_error, "dedup": dedup_error,
-                "extraction": extraction_error, "citation": citation_error,
+                "extraction": extraction_error, "citation": citation_error, "tokens": token_error,
             }.items() if value
         },
         "latency": latency,
@@ -948,11 +954,7 @@ def main() -> int:
             "method": ("/proc/<pid>/stat utime+stime"
                        if cpu_ms_per_request is not None else "unavailable"),
         },
-        "tokens": {
-            "method": tokenizer_method,
-            "search_mean_tokens": search_mean,
-            "scrape_mean_tokens": scrape_mean,
-        },
+        "tokens": tokens,
         "quality": quality,
         "dedup": dedup,
         "extraction": extraction_result,

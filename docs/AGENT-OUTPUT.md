@@ -1,7 +1,9 @@
 # MCP output budgets
 
-All tools accept `max_payload_chars` (default 12000) and `max_payload_bytes` (default 24000).
-An exact token budget requires `tokenizer` and `max_payload_tokens` together.
+`search`, `read_page`, and `scrape_page` accept `max_payload_chars` (default
+12000) and `max_payload_bytes` (default 24000). These tools accept an exact
+token budget when `tokenizer` and `max_payload_tokens` are supplied together.
+`research` uses `max_tokens` and rejects `max_payload_*` as unknown arguments.
 
 ```json
 {"query":"Rust 所有権","limit":10,"tokenizer":"cl100k_base","max_payload_tokens":4096}

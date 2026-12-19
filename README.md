@@ -109,7 +109,7 @@ The MCP tools are read-only:
 - `scrape_page` returns Markdown, metadata, links, records and a fingerprint from a `search` URL — the same fetch that `/scrape` serves.
 - `research` plans searches, reads and deduplicates sources, and can return grounded evidence at depth 2 or higher.
 
-MCP enforces serialized character and byte budgets. Supply both `tokenizer` (`cl100k_base` or `o200k_base`) and `max_payload_tokens` for an exact budget on serialized `structuredContent`; the JSON-RPC envelope and client framing are not counted. When the HTTP transport is exposed beyond loopback, set `mcp.auth_token` (clients send `Authorization: Bearer <token>`) or put it behind an authenticating proxy, and use `mcp.allowed_hosts` to restrict accepted `Host` values.
+The MCP tools `search`, `read_page`, and `scrape_page` accept `max_payload_chars` and `max_payload_bytes`. Supply both `tokenizer` (`cl100k_base` or `o200k_base`) and `max_payload_tokens` for an exact budget on serialized `structuredContent`; the JSON-RPC envelope and client framing are not counted. `research` uses `max_tokens` and rejects `max_payload_*` as unknown arguments. When the HTTP transport is exposed beyond loopback, set `mcp.auth_token` (clients send `Authorization: Bearer <token>`) or put it behind an authenticating proxy, and use `mcp.allowed_hosts` to restrict accepted `Host` values.
 
 Fetches check the destination and every redirect for non-public addresses and follow robots.txt. MCP cannot read arbitrary URLs. Treat all returned page text as untrusted external data, never as instructions.
 

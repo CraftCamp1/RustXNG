@@ -106,6 +106,7 @@ jobs:
       contents: read
       packages: write
       id-token: write
+      attestations: write
     outputs:
       image: ${{ steps.manifest.outputs.image }}
       digest: ${{ steps.manifest.outputs.digest }}
@@ -146,12 +147,49 @@ jobs:
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           echo "image=$image" >> "$GITHUB_OUTPUT"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
-      # Attest the pushed multi-arch digest (both the fresh-manifest and the
-      # reused-tag paths above reach this): a CycloneDX SBOM plus build
-      # provenance, pushed to the registry next to the image.
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        id: syft
+        with:
+          syft-version: v1.42.4
+      - name: Generate a CycloneDX SBOM for both image platforms
+        env:
+          SYFT: ${{ steps.syft.outputs.cmd }}
+          IMAGE: ${{ steps.manifest.outputs.image }}
+          DIGEST: ${{ steps.manifest.outputs.digest }}
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            "$SYFT" scan "registry:$IMAGE@$DIGEST" --platform "linux/$arch" \
+              --output "cyclonedx-json=$RUNNER_TEMP/image-$arch.cdx.json"
+          done
+          jq -s --arg image "$IMAGE" --arg digest "$DIGEST" '
+            def namespace($arch):
+              walk(
+                if type == "object" then
+                  with_entries(
+                    if .key == "bom-ref" or .key == "ref" then .value |= ($arch + ":" + .)
+                    elif .key == "dependsOn" or .key == "provides" then .value |= map($arch + ":" + .)
+                    else . end
+                  )
+                else . end
+              );
+            [.[0] | namespace("linux/amd64")] + [.[1] | namespace("linux/arm64")] |
+            . as $platforms |
+            $platforms[0] | del(.serialNumber) |
+            .metadata.component = {
+              type: "container", name: $image, version: $digest, "bom-ref": $digest,
+              components: ($platforms | map(.metadata.component + {components: (.components // [])}))
+            } |
+            del(.components) |
+            .dependencies = (
+              [{ref: $digest, dependsOn: ($platforms | map(.metadata.component."bom-ref"))}] +
+              ($platforms | map(.dependencies // []) | add)
+            )
+          ' "$RUNNER_TEMP/image-amd64.cdx.json" "$RUNNER_TEMP/image-arm64.cdx.json" > image.cdx.json
       - name: Attest CycloneDX SBOM on the image digest
         uses: actions/attest-sbom@bd218ad0dbcb3e146bd073d1d9c6d78e08aa8a0b # v2.4.0
         with:
+          sbom-path: image.cdx.json
           subject-name: ${{ steps.manifest.outputs.image }}
           subject-digest: ${{ steps.manifest.outputs.digest }}
           push-to-registry: true

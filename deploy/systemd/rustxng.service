@@ -18,8 +18,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/rustxng --config /etc/rustxng/settings.toml --bind 127.0.0.1 --port 29483
-Environment=SEARXNG_SETTINGS_PATH=/etc/rustxng/settings.toml
+LoadCredential=settings.toml:/etc/rustxng/settings.toml
+ExecStart=/usr/local/bin/rustxng --config %d/settings.toml --bind 127.0.0.1 --port 29483
 Environment=RUST_LOG=info
 
 # Dynamic, unprivileged runtime user; no lingering processes after stop.
