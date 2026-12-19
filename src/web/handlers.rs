@@ -657,6 +657,10 @@ pub async fn autocompleter(
     if !parsed.autocomplete_list.is_empty() {
         return axum::Json(parsed.autocomplete_list).into_response();
     }
+    // Never contact external autocomplete providers when the server enforces local-only mode.
+    if state.settings().search.default_mode() == crate::settings::SearchMode::LocalOnly {
+        return axum::Json(Vec::<String>::new()).into_response();
+    }
     let backend = params
         .backend
         .clone()

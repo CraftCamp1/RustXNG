@@ -225,6 +225,10 @@ components:
         reasons:
           type: array
           items: { type: string }
+        degraded:
+          type: array
+          items: { type: string }
+          description: Configured optional indexes that failed to open while another search source remains available. Omitted when empty.
     MappedUrl:
       type: object
       required: [url, depth, source]
