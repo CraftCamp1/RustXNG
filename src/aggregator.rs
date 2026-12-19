@@ -1347,7 +1347,8 @@ impl Searcher {
             // carry a semantic score. A named source keeps its own order, and
             // without an embeddings endpoint nothing is requested.
             if !single_source && !engines.is_empty() {
-                self.blend_index_hits(&request.query, &mut hits).await;
+                self.blend_index_hits(&request.query, &mut hits, deadline)
+                    .await;
             }
             self.merge_index_hits(&mut container, source, hits);
         }
@@ -1395,7 +1396,9 @@ impl Searcher {
 
         // Local-only searches never contact an embeddings service.
         if !engines.is_empty() && !single_source && !self.settings.search.embedding_url.is_empty() {
-            results = self.rerank_by_embedding(&request.query, results).await;
+            results = self
+                .rerank_by_embedding(&request.query, results, deadline)
+                .await;
         }
 
         // Site-scoped second pass: when the query names a known site but that
@@ -1982,10 +1985,11 @@ impl Searcher {
         &self,
         query: &Query,
         mut results: Vec<SearchResult>,
+        deadline: Instant,
     ) -> Vec<SearchResult> {
         let settings = &self.settings.search;
         let topk = results.len().min(settings.embedding_topk);
-        if topk < 2 {
+        if topk < 2 || deadline.saturating_duration_since(Instant::now()).is_zero() {
             return results;
         }
         let mut texts = vec![query.query_text()];
@@ -1993,7 +1997,7 @@ impl Searcher {
             let snippet: String = result.content.chars().take(240).collect();
             texts.push(format!("{} {snippet}", result.title));
         }
-        let vectors = match self.embed(&texts).await {
+        let vectors = match self.embed(&texts, deadline).await {
             Ok(vectors) if vectors.len() == texts.len() => vectors,
             Ok(_) | Err(_) => {
                 tracing::warn!("embedding re-ranking skipped (bad response)");
@@ -2027,10 +2031,13 @@ impl Searcher {
     /// is the last point where a local-index hit can carry a semantic score.
     /// It runs only when an embeddings endpoint is configured; without one
     /// nothing is requested and the hits keep the BM25 order.
-    async fn blend_index_hits(&self, query: &Query, hits: &mut [Hit]) {
+    async fn blend_index_hits(&self, query: &Query, hits: &mut [Hit], deadline: Instant) {
         let settings = &self.settings.search;
         let topk = hits.len().min(settings.embedding_topk);
-        if settings.embedding_url.is_empty() || topk == 0 {
+        if settings.embedding_url.is_empty()
+            || topk == 0
+            || deadline.saturating_duration_since(Instant::now()).is_zero()
+        {
             return;
         }
         let mut texts = Vec::with_capacity(topk + 1);
@@ -2039,7 +2046,7 @@ impl Searcher {
             let snippet: String = hit.snippet.chars().take(240).collect();
             texts.push(format!("{} {snippet}", hit.title));
         }
-        let vectors = match self.embed(&texts).await {
+        let vectors = match self.embed(&texts, deadline).await {
             Ok(vectors) if vectors.len() == texts.len() => vectors,
             Ok(_) | Err(_) => {
                 tracing::warn!("local index embedding re-ranking skipped (bad response)");
@@ -2062,8 +2069,18 @@ impl Searcher {
         });
     }
 
-    /// Ask the embeddings endpoint for one vector per input text.
-    async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
+    /// Ask the embeddings endpoint for one vector per input text, bounded by `deadline`.
+    async fn embed(&self, texts: &[String], deadline: Instant) -> Result<Vec<Vec<f32>>, String> {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("embedding skipped: search deadline exceeded".into());
+        }
+        tokio::time::timeout(remaining, self.embed_inner(texts))
+            .await
+            .map_err(|_| "embedding timed out at search deadline".to_string())?
+    }
+
+    async fn embed_inner(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
         let base = self.settings.search.embedding_url.trim_end_matches('/');
         let url = if base.ends_with("/embeddings") {
             base.to_string()
@@ -3150,7 +3167,11 @@ mod orchestration_tests {
             .unwrap();
         assert_eq!(hits.len(), 1);
         searcher
-            .blend_index_hits(&query("needle", &searcher.registry), &mut hits)
+            .blend_index_hits(
+                &query("needle", &searcher.registry),
+                &mut hits,
+                Instant::now() + Duration::from_secs(5),
+            )
             .await;
         server.abort();
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
@@ -3182,13 +3203,52 @@ mod orchestration_tests {
         assert_eq!(hits[0].url, "https://docs.example/needle");
         assert!(hits.iter().all(|hit| hit.semantic.is_none()));
         searcher
-            .blend_index_hits(&query("needle", &searcher.registry), &mut hits)
+            .blend_index_hits(
+                &query("needle", &searcher.registry),
+                &mut hits,
+                Instant::now() + Duration::from_secs(5),
+            )
             .await;
         server.abort();
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(hits[0].url, "https://docs.example/semantic");
         assert_eq!(hits[0].semantic, Some(1.0));
         assert_eq!(hits[1].semantic, Some(0.0));
+    }
+
+    #[tokio::test]
+    async fn embedding_requests_respect_the_search_deadline() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let app = axum::Router::new().fallback(|| async {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                axum::Json(serde_json::json!({"data": []}))
+            });
+            axum::serve(listener, app).await.unwrap();
+        });
+        let (_directory, mut searcher) = with_local_index(vec![]);
+        Arc::make_mut(&mut searcher.settings).search.embedding_url = format!("http://{address}");
+        let mut hits = searcher
+            .local_index
+            .get()
+            .unwrap()
+            .search("needle", 5)
+            .unwrap();
+        let started = Instant::now();
+        searcher
+            .blend_index_hits(
+                &query("needle", &searcher.registry),
+                &mut hits,
+                started + Duration::from_millis(80),
+            )
+            .await;
+        server.abort();
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "stalled embedding server must not outlive the search deadline"
+        );
+        assert!(hits.iter().all(|hit| hit.semantic.is_none()));
     }
 
     #[tokio::test]

@@ -403,10 +403,10 @@ async fn run() -> ExitCode {
         state.base_url = Some(settings.base_url());
     }
 
-    // Track the last request so an idle sidecar can exit on its own.
+    // Track in-flight requests and last completion so an idle sidecar exits only when quiet.
     let idle_seconds = idle_timeout_seconds(&state);
-    let activity = Arc::new(AtomicU64::new(unix_now()));
-    let touched = activity.clone();
+    let tracker = Arc::new(IdleTracker::new());
+    let request_tracker = tracker.clone();
     // Handlers are installed before the address is announced, so no signal is lost.
     let signals = StopSignals::install();
     reload_indexes_on_hangup(state.searcher.clone());
@@ -414,9 +414,9 @@ async fn run() -> ExitCode {
         .layer(tower_http::trace::TraceLayer::new_for_http())
         .layer(axum::middleware::from_fn(
             move |request: axum::extract::Request, next: axum::middleware::Next| {
-                let touched = touched.clone();
+                let tracker = request_tracker.clone();
                 async move {
-                    touched.store(unix_now(), Ordering::Relaxed);
+                    let _guard = tracker.enter();
                     next.run(request).await
                 }
             },
@@ -424,7 +424,7 @@ async fn run() -> ExitCode {
     tracing::info!("listening on http://{local}");
 
     tokio::spawn(async move {
-        shutdown_reason(signals, activity, idle_seconds).await;
+        shutdown_reason(signals, tracker, idle_seconds).await;
         let _ = stop_tx.send(true);
         // A thread outlives a wedged runtime, so the process always ends.
         std::thread::spawn(move || {
@@ -592,8 +592,48 @@ fn idle_timeout_seconds(state: &AppState) -> u64 {
     state.searcher.settings.server.idle_timeout
 }
 
+/// Tracks active requests and last completion timestamp for idle shutdown.
+struct IdleTracker {
+    activity: AtomicU64,
+    active: std::sync::atomic::AtomicUsize,
+}
+
+impl IdleTracker {
+    fn new() -> Self {
+        Self {
+            activity: AtomicU64::new(unix_now()),
+            active: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn enter(self: &Arc<Self>) -> ActiveRequestGuard {
+        self.active.fetch_add(1, Ordering::AcqRel);
+        self.activity.store(unix_now(), Ordering::Release);
+        ActiveRequestGuard(Arc::clone(self))
+    }
+
+    fn is_idle(&self, now: u64, idle_seconds: u64) -> Option<u64> {
+        if self.active.load(Ordering::Acquire) > 0 {
+            return None;
+        }
+        let idle = now.saturating_sub(self.activity.load(Ordering::Acquire));
+        (idle >= idle_seconds).then_some(idle)
+    }
+}
+
+struct ActiveRequestGuard(Arc<IdleTracker>);
+
+impl Drop for ActiveRequestGuard {
+    fn drop(&mut self) {
+        // Refresh the idle clock before releasing the active count so the timer
+        // never observes zero active requests with a pre-request timestamp.
+        self.0.activity.store(unix_now(), Ordering::Release);
+        self.0.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// Resolve when the process should stop: a signal, or an idle timeout.
-async fn shutdown_reason(signals: StopSignals, activity: Arc<AtomicU64>, idle_seconds: u64) {
+async fn shutdown_reason(signals: StopSignals, tracker: Arc<IdleTracker>, idle_seconds: u64) {
     if idle_seconds == 0 {
         signals.received().await;
         return;
@@ -603,8 +643,7 @@ async fn shutdown_reason(signals: StopSignals, activity: Arc<AtomicU64>, idle_se
         () = async {
             loop {
                 tokio::time::sleep(Duration::from_secs(5)).await;
-                let idle = unix_now().saturating_sub(activity.load(Ordering::Relaxed));
-                if idle >= idle_seconds {
+                if let Some(idle) = tracker.is_idle(unix_now(), idle_seconds) {
                     tracing::info!(idle, "idle timeout reached, shutting down");
                     return;
                 }
@@ -756,5 +795,23 @@ mod tests {
         assert!(notice.contains("terms"), "{notice}");
         assert!(profile_notice(Profile::Standard).is_none());
         assert!(profile_notice(Profile::Clean).is_none());
+    }
+
+    #[test]
+    fn idle_tracker_waits_for_active_requests_to_finish() {
+        let tracker = Arc::new(IdleTracker::new());
+        let guard = tracker.enter();
+        tracker.activity.store(0, Ordering::Release);
+        assert!(
+            tracker.is_idle(10_000, 1).is_none(),
+            "an in-flight request must block idle shutdown even past the idle window"
+        );
+        drop(guard);
+        let after = tracker.activity.load(Ordering::Acquire);
+        assert!(
+            tracker.is_idle(after, 10).is_none(),
+            "dropping the guard refreshes the idle timer"
+        );
+        assert_eq!(tracker.is_idle(after + 10, 10), Some(10));
     }
 }
