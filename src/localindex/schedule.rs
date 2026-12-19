@@ -6,12 +6,15 @@
 //! and the state it finds decides which sites are due.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{File, OpenOptions};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 /// The schedule file lives inside the index directory.
 pub const SCHEDULE_FILE: &str = "crawl-schedule.json";
+/// Interprocess lock serializing schedule reads, updates and writes.
+pub const SCHEDULE_LOCK_FILE: &str = ".schedule.lock";
 
 /// Version of the file format. A file with another version is rejected
 /// instead of being read as if its fields meant the same thing.
@@ -19,6 +22,29 @@ pub const SCHEDULE_VERSION: u32 = 1;
 
 /// Longest a site waits between attempts after repeated failures.
 pub const MAX_BACKOFF_SECONDS: u64 = 7 * 24 * 60 * 60;
+
+/// Held while schedule state is read, updated and written.
+pub struct ScheduleLock {
+    _file: File,
+}
+
+/// Takes the interprocess schedule lock, waiting for another crawl to finish.
+pub fn lock_schedule(index_dir: &Path) -> Result<ScheduleLock, String> {
+    std::fs::create_dir_all(index_dir).map_err(|error| format!("create {index_dir:?}: {error}"))?;
+    let path = index_dir.join(SCHEDULE_LOCK_FILE);
+    let file = super::files::open_checked(
+        &path,
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false),
+    )
+    .map_err(|error| format!("open schedule lock {path:?}: {error}"))?;
+    file.lock()
+        .map_err(|error| format!("lock schedule {path:?}: {error}"))?;
+    Ok(ScheduleLock { _file: file })
+}
 
 /// Seconds since the Unix epoch.
 pub fn unix_now() -> u64 {
@@ -255,7 +281,8 @@ impl SiteState {
     /// Schedules a successful crawl using the fraction of checks that changed.
     pub fn record_adaptive_success(
         &mut self,
-        now: u64,
+        started: u64,
+        finished: u64,
         base_interval_secs: u64,
         changed_pages: usize,
         checked_pages: usize,
@@ -266,8 +293,8 @@ impl SiteState {
             self.last_change_rate = None;
         }
         self.interval_seconds = base;
-        self.last_attempt = Some(now);
-        self.last_success = Some(now);
+        self.last_attempt = Some(started);
+        self.last_success = Some(finished);
         self.consecutive_failures = 0;
 
         if checked_pages > 0 {
@@ -278,7 +305,7 @@ impl SiteState {
             self.last_change_rate = Some(rate);
             self.adaptive_interval_secs = Some(interval.clamp(min, max));
         }
-        self.next_due = now.saturating_add(self.adaptive_interval_secs.unwrap_or(base));
+        self.next_due = finished.saturating_add(self.adaptive_interval_secs.unwrap_or(base));
     }
 }
 
@@ -363,7 +390,12 @@ impl Schedule {
             state.interval_seconds = interval_seconds;
             state.adaptive_interval_secs = None;
             state.last_change_rate = None;
-            let base = state.last_success.or(state.last_attempt).unwrap_or(now);
+            let base = state
+                .last_success
+                .into_iter()
+                .chain(state.last_attempt)
+                .max()
+                .unwrap_or(now);
             state.next_due = base.saturating_add(interval_seconds);
         }
         state

@@ -142,7 +142,11 @@ struct Scanner {
 
 impl Scanner {
     /// Feed the whole stream; `sink` receives each article worth indexing.
-    fn run(&mut self, input: impl BufRead, mut sink: impl FnMut(Article)) -> std::io::Result<()> {
+    fn run(
+        &mut self,
+        input: impl BufRead,
+        mut sink: impl FnMut(Article) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
         let mut reader = input;
         let mut buffer = Vec::new();
         let mut title = String::new();
@@ -213,7 +217,7 @@ impl Scanner {
                 self.seen_pages += 1;
                 if namespace_ok && !redirect && declared_bytes >= self.min_bytes {
                     if let Some(article) = self.article(&title, &text) {
-                        sink(article);
+                        sink(article)?;
                     }
                 }
             }
@@ -254,9 +258,16 @@ impl Scanner {
 /// Keep at most the first part of a very long article in memory.
 fn push_capped(target: &mut String, piece: &str) {
     const CAP: usize = 200_000;
-    if target.len() < CAP {
+    let remaining = CAP.saturating_sub(target.len());
+    if piece.len() <= remaining {
         target.push_str(piece);
+        return;
     }
+    let mut end = remaining;
+    while end > 0 && !piece.is_char_boundary(end) {
+        end -= 1;
+    }
+    target.push_str(&piece[..end]);
 }
 
 /// The value of `name="…"` in a tag.
@@ -267,8 +278,43 @@ fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     Some(&tag[start..start + end])
 }
 
-/// Index one part. Articles are held back until the whole part has been read,
-/// so a failed download leaves nothing half-indexed.
+const BATCH_ARTICLES: usize = 2_000;
+const BATCH_BYTES: usize = 32 * 1024 * 1024;
+
+fn batch_is_full(articles: usize, bytes: usize) -> bool {
+    articles >= BATCH_ARTICLES || bytes >= BATCH_BYTES
+}
+
+fn article_footprint(article: &Article) -> usize {
+    article.url.len() + article.title.len() + article.body.len() + article.snippet.len()
+}
+
+fn flush_articles(
+    index: &LocalIndex,
+    wiki: &str,
+    articles: &mut Vec<Article>,
+    indexed: &AtomicU64,
+) -> Result<u64, String> {
+    if articles.is_empty() {
+        return Ok(0);
+    }
+    let count = articles.len() as u64;
+    for article in articles.iter() {
+        index.add(&Page {
+            url: &article.url,
+            title: &article.title,
+            body: &article.body,
+            lang: wiki,
+            snippet: &article.snippet,
+        })?;
+    }
+    index.commit()?;
+    articles.clear();
+    indexed.fetch_add(count, Ordering::Relaxed);
+    Ok(count)
+}
+
+/// Index one part, publishing bounded batches as the stream is read.
 fn index_part(
     options: &Options,
     index: &LocalIndex,
@@ -298,9 +344,23 @@ fn index_part(
         seen_pages: 0,
     };
     let mut articles = Vec::new();
+    let mut batch_bytes = 0usize;
+    let mut count = 0_u64;
     let scanned = scanner.run(BufReader::with_capacity(1 << 20, unpacked), |article| {
-        articles.push(article)
+        batch_bytes = batch_bytes.saturating_add(article_footprint(&article));
+        articles.push(article);
+        if batch_is_full(articles.len(), batch_bytes) {
+            batch_bytes = 0;
+            count += flush_articles(index, &options.wiki, &mut articles, indexed)
+                .map_err(std::io::Error::other)?;
+        }
+        Ok(())
     });
+    if scanned.is_err() {
+        // Stop both ends of the pipe; otherwise a full pipe can keep them alive.
+        let _ = bzip.kill();
+        let _ = curl.kill();
+    }
     let bzip_status = bzip.wait().map_err(|error| error.to_string())?;
     let curl_status = curl.wait().map_err(|error| error.to_string())?;
     scanned.map_err(|error| format!("{name}: read: {error}"))?;
@@ -312,17 +372,7 @@ fn index_part(
     if scanner.seen_pages == 0 {
         return Err(format!("{name}: no pages found in the stream"));
     }
-    let count = articles.len() as u64;
-    for article in &articles {
-        index.add(&Page {
-            url: &article.url,
-            title: &article.title,
-            body: &article.body,
-            lang: &options.wiki,
-            snippet: &article.snippet,
-        })?;
-    }
-    indexed.fetch_add(count, Ordering::Relaxed);
+    count += flush_articles(index, &options.wiki, &mut articles, indexed)?;
     Ok(count)
 }
 
@@ -399,10 +449,16 @@ fn main() {
                     }
                     match result {
                         Ok(count) => {
-                            if let Err(error) = index.commit() {
-                                eprintln!("commit failed: {error}");
+                            let completion = index
+                                .commit()
+                                .and_then(|_| record_done(&done_file, &done_lock, &name));
+                            if let Err(error) = completion {
+                                eprintln!("completion of {name} failed: {error}");
+                                if let Ok(mut failed) = failed.lock() {
+                                    failed.push(name);
+                                }
+                                continue;
                             }
-                            record_done(&done_file, &done_lock, &name);
                             let number = finished.fetch_add(1, Ordering::Relaxed) + 1;
                             println!(
                                 "[{number}/{total}] {name}: {count} articles (total {}, {:.0} min)",
@@ -423,9 +479,12 @@ fn main() {
     for worker in workers {
         let _ = worker.join();
     }
-    if let Err(error) = index.commit() {
+    let final_commit_failed = if let Err(error) = index.commit() {
         eprintln!("final commit failed: {error}");
-    }
+        true
+    } else {
+        false
+    };
     println!(
         "indexed {} articles, the index now has {} documents",
         indexed.load(Ordering::Relaxed),
@@ -441,19 +500,22 @@ fn main() {
             failed.len(),
             failed.join(", ")
         );
+    }
+    if final_commit_failed || !failed.is_empty() {
         std::process::exit(1);
     }
 }
 
-fn record_done(path: &Path, lock: &Mutex<()>, name: &str) {
-    let _guard = lock.lock();
-    if let Ok(mut file) = std::fs::OpenOptions::new()
+fn record_done(path: &Path, lock: &Mutex<()>, name: &str) -> Result<(), String> {
+    let _guard = lock.lock().map_err(|_| "parts-done lock poisoned")?;
+    let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
-    {
-        let _ = writeln!(file, "{name}");
-    }
+        .map_err(|error| format!("open {path:?}: {error}"))?;
+    writeln!(file, "{name}").map_err(|error| format!("write {path:?}: {error}"))?;
+    file.sync_all()
+        .map_err(|error| format!("sync {path:?}: {error}"))
 }
 
 #[cfg(test)]
@@ -472,7 +534,10 @@ mod tests {
         };
         let mut articles = Vec::new();
         scanner
-            .run(DUMP.as_bytes(), |article| articles.push(article))
+            .run(DUMP.as_bytes(), |article| {
+                articles.push(article);
+                Ok(())
+            })
             .unwrap();
         assert_eq!(scanner.seen_pages, 4);
         assert_eq!(articles.len(), 1);
@@ -500,5 +565,62 @@ mod tests {
         assert!(!is_part_name(
             "enwiki-20261001-pages-articles-multistream.xml.bz2"
         ));
+    }
+
+    #[test]
+    fn capped_text_never_crosses_the_cap_or_splits_utf8() {
+        let mut text = "a".repeat(199_999);
+        push_capped(&mut text, "éx");
+        assert_eq!(text.len(), 199_999);
+
+        let mut text = "a".repeat(199_998);
+        push_capped(&mut text, "éx");
+        assert_eq!(text.len(), 200_000);
+        assert!(text.ends_with('é'));
+
+        let mut text = "a".repeat(199_990);
+        push_capped(&mut text, &"b".repeat(64 * 1024 * 1024));
+        assert_eq!(text.len(), 200_000);
+    }
+
+    #[test]
+    fn batch_limits_and_flushes_are_incremental() {
+        assert!(!batch_is_full(BATCH_ARTICLES - 1, 0));
+        assert!(batch_is_full(BATCH_ARTICLES, 0));
+        assert!(batch_is_full(1, BATCH_BYTES));
+
+        let directory = tempfile::tempdir().unwrap();
+        let index = LocalIndex::open_for_write(directory.path()).unwrap();
+        let indexed = AtomicU64::new(0);
+        let mut articles = vec![Article {
+            url: "https://en.wikipedia.org/wiki/Test".into(),
+            title: "Test".into(),
+            body: "indexed body".into(),
+            snippet: "indexed body".into(),
+        }];
+        assert_eq!(
+            flush_articles(&index, "en", &mut articles, &indexed).unwrap(),
+            1
+        );
+        assert!(articles.is_empty());
+        assert_eq!(indexed.load(Ordering::Relaxed), 1);
+        assert_eq!(index.document_count(), 1);
+        assert_eq!(
+            flush_articles(&index, "en", &mut articles, &indexed).unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn completion_recording_is_durable_and_failures_are_propagated() {
+        let directory = tempfile::tempdir().unwrap();
+        let done = directory.path().join("parts-done.txt");
+        let lock = Mutex::new(());
+        record_done(&done, &lock, "part.bz2").unwrap();
+        assert_eq!(std::fs::read_to_string(&done).unwrap(), "part.bz2\n");
+
+        let blocked = directory.path().join("blocked");
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(record_done(&blocked, &lock, "part.bz2").is_err());
     }
 }
