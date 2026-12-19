@@ -27,6 +27,11 @@ def is_prerelease(tag: str) -> bool:
     return '-rc.' in version(tag)
 
 
+def requires_supply_chain_assets(tag: str) -> bool:
+    # Releases starting at v0.80.0 ship SBOM.cdx.json and aggregate SHA256SUMS.
+    return _core_version(tag) >= (0, 80, 0)
+
+
 def _core_version(tag: str) -> tuple[int, ...]:
     return tuple(map(int, version(tag).split('-')[0].split('.')))
 
@@ -135,7 +140,7 @@ def ci_gate(runs: list[dict], sha: str, repository: str) -> bool:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['validate', 'notes', 'verify', 'manifest', 'ci-gate', 'binary', 'promote', 'is-prerelease'])
+    parser.add_argument('command', choices=['validate', 'notes', 'verify', 'manifest', 'ci-gate', 'binary', 'promote', 'is-prerelease', 'requires-supply-chain'])
     parser.add_argument('--root', type=Path, default=Path('.'))
     parser.add_argument('--tag', required=True)
     parser.add_argument('--dist', type=Path, default=Path('dist'))
@@ -153,6 +158,8 @@ def main() -> None:
         print('true' if may_promote(args.tag, args.current_tag) else 'false')
     elif args.command == 'is-prerelease':
         print('true' if is_prerelease(args.tag) else 'false')
+    elif args.command == 'requires-supply-chain':
+        print('true' if requires_supply_chain_assets(args.tag) else 'false')
     elif args.command == 'validate':
         validate_version(args.root, args.tag)
     elif args.command == 'binary':

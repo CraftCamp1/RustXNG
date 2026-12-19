@@ -6,8 +6,6 @@
 //! a small xorshift64* generator (the crate has no 'rand' dependency); the
 //! 'uuid' / 'sha256' / 'color' formats match upstream, the string alphabet is
 //! the same as 'string.ascii_lowercase + string.digits + string.ascii_uppercase'.
-//!
-//! The Lead declares 'pub mod answerers;' in 'src/lib.rs'.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};

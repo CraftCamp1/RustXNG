@@ -9,10 +9,6 @@
 //! and an 'answer_async()' (whose default implementation wraps 'answer()').
 //! 'answer_async()' returns a boxed future, which keeps 'dyn Answerer' object
 //! safe (an 'async fn' in a trait is not dyn compatible).
-//!
-//! The Lead declares 'pub mod answerers;' in 'src/lib.rs' and calls
-//! 'answerers::all()' / 'answerers::ask()' from the search path (the
-//! 'PluginContext' of the plugins carries the same locale and base URL).
 
 pub mod random;
 pub mod statistics;

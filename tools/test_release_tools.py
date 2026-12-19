@@ -1,4 +1,6 @@
 import hashlib
+import shutil
+import subprocess
 import tempfile
 import struct
 import json
@@ -6,7 +8,18 @@ import tomllib
 import unittest
 from pathlib import Path
 
-from release_tools import check_binary, is_prerelease, may_promote, asset_names, ci_gate, notes, validate_version, verify_assets, version
+from release_tools import (
+    asset_names,
+    check_binary,
+    ci_gate,
+    is_prerelease,
+    may_promote,
+    notes,
+    requires_supply_chain_assets,
+    validate_version,
+    verify_assets,
+    version,
+)
 
 
 class ReleasePolicyTests(unittest.TestCase):
@@ -124,6 +137,47 @@ class ReleasePolicyTests(unittest.TestCase):
         for key, value in [('head_sha', 'b'), ('event', 'pull_request'), ('head_branch', 'other'), ('conclusion', 'failure')]:
             self.assertFalse(ci_gate([{**run, key: value}], 'a', 'o/r'))
         self.assertFalse(ci_gate([run], 'a', 'other/repo'))
+
+    def test_supply_chain_cutoff_handles_historical_and_modern_releases(self):
+        self.assertFalse(requires_supply_chain_assets('v0.70.1'))
+        self.assertFalse(requires_supply_chain_assets('v0.79.9'))
+        self.assertTrue(requires_supply_chain_assets('v0.80.0'))
+        self.assertTrue(requires_supply_chain_assets('v1.0.0-rc.1'))
+        self.assertTrue(requires_supply_chain_assets('v1.0.0'))
+
+    @unittest.skipUnless(shutil.which('sha256sum') and shutil.which('bash'), 'requires bash and sha256sum')
+    def test_aggregate_sha256sums_pipeline_excludes_itself_and_verifies_round_trip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dist = root / 'dist'
+            runner_temp = root / 'runner_temp'
+            dist.mkdir()
+            runner_temp.mkdir()
+            (dist / 'LICENSE').write_bytes(b'license-body')
+            (dist / 'SBOM.cdx.json').write_text('{"bomFormat":"CycloneDX"}\n', encoding='utf-8')
+            (dist / 'rustxng-v0.90.0-x86_64-unknown-linux-gnu').write_bytes(b'binary-bytes')
+            script = (
+                'set -euo pipefail\n'
+                '(cd "$DIST" && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf "%f\\0" '
+                '| LC_ALL=C sort -z | xargs -0 sha256sum) > "$RUNNER_TEMP/SHA256SUMS.tmp"\n'
+                'mv "$RUNNER_TEMP/SHA256SUMS.tmp" "$DIST/SHA256SUMS"\n'
+                '(cd "$DIST" && sha256sum -c SHA256SUMS && diff -u SHA256SUMS <('
+                'find . -maxdepth 1 -type f ! -name SHA256SUMS -printf "%f\\0" '
+                '| LC_ALL=C sort -z | xargs -0 sha256sum))\n'
+            )
+            result = subprocess.run(
+                ['bash', '-c', script],
+                env={'PATH': '/usr/bin:/bin', 'DIST': str(dist), 'RUNNER_TEMP': str(runner_temp)},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            entries = (dist / 'SHA256SUMS').read_text(encoding='utf-8').splitlines()
+            filenames = [line.split()[-1] for line in entries]
+            self.assertEqual(filenames, ['LICENSE', 'SBOM.cdx.json', 'rustxng-v0.90.0-x86_64-unknown-linux-gnu'])
+            self.assertNotIn('SHA256SUMS', filenames)
+            self.assertNotIn('SHA256SUMS.tmp', filenames)
 
 
 if __name__ == '__main__':

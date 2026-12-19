@@ -311,15 +311,28 @@ jobs:
           read -r -a targets <<< "$TARGETS"
 
           verify_download() {
-            local downloaded="$1" legacy
+            local downloaded="$1" legacy require_supply_chain
             legacy=$(mktemp -d)
+            require_supply_chain=$(python3 tools/release_tools.py requires-supply-chain --tag "$RELEASE_TAG")
             (
               cd "$downloaded"
-              test -s SBOM.cdx.json
-              diff -u SHA256SUMS <(
-                find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\0' |
-                  LC_ALL=C sort -z | xargs -0 sha256sum
-              )
+              if [ "$require_supply_chain" = true ] || [ "$PUBLISHED" != true ]; then
+                test -s SBOM.cdx.json
+                diff -u SHA256SUMS <(
+                  find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\0' |
+                    LC_ALL=C sort -z | xargs -0 sha256sum
+                )
+              else
+                if [ -f SBOM.cdx.json ]; then
+                  test -s SBOM.cdx.json
+                fi
+                if [ -f SHA256SUMS ]; then
+                  diff -u SHA256SUMS <(
+                    find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\0' |
+                      LC_ALL=C sort -z | xargs -0 sha256sum
+                  )
+                fi
+              fi
             )
             find "$downloaded" -maxdepth 1 -type f ! -name SHA256SUMS ! -name SBOM.cdx.json \
               -exec cp -t "$legacy" -- {} +
