@@ -945,17 +945,24 @@ fn page_title(html: &Html) -> String {
 }
 
 /// Absolute, normalized http(s) links of the page, plus the truncation flag.
+#[cfg(test)]
 fn links(html: &Html, base: &url::Url) -> (Vec<String>, bool) {
+    let (found, _, truncated) = links_with_nofollow(html, base);
+    (found, truncated)
+}
+
+/// Followable links, `rel="nofollow"` links, and whether the page link cap was hit.
+fn links_with_nofollow(html: &Html, base: &url::Url) -> (Vec<String>, Vec<String>, bool) {
     let Ok(selector) = Selector::parse("a[href]") else {
-        return (Vec::new(), false);
+        return (Vec::new(), Vec::new(), false);
     };
     let mut found = Vec::new();
+    let mut nofollow = Vec::new();
     let mut seen = HashSet::new();
+    let mut seen_nofollow = HashSet::new();
     let mut truncated = false;
     for element in html.select(&selector) {
-        if crawl::rel_forbids_following(element.value().attr("rel").unwrap_or("")) {
-            continue;
-        }
+        let is_nofollow = crawl::rel_forbids_following(element.value().attr("rel").unwrap_or(""));
         let Some(href) = element.value().attr("href") else {
             continue;
         };
@@ -972,6 +979,16 @@ fn links(html: &Html, base: &url::Url) -> (Vec<String>, bool) {
         let Some(clean) = crawl::normalize_url(resolved.as_str()) else {
             continue;
         };
+        if is_nofollow {
+            if !seen.contains(&clean) && seen_nofollow.insert(clean.clone()) {
+                if nofollow.len() >= crawl::MAX_PAGE_LINKS {
+                    truncated = true;
+                } else {
+                    nofollow.push(clean);
+                }
+            }
+            continue;
+        }
         if seen.contains(&clean) {
             continue;
         }
@@ -982,7 +999,7 @@ fn links(html: &Html, base: &url::Url) -> (Vec<String>, bool) {
         seen.insert(clean.clone());
         found.push(clean);
     }
-    (found, truncated)
+    (found, nofollow, truncated)
 }
 
 /// `host` or `host:port`: the unit robots.txt and politeness apply to.
@@ -2705,6 +2722,47 @@ fn crawl_plan(options: &Options, client: reqwest::blocking::Client) -> Result<()
                 .collect()
         })
         .collect();
+    let mut implicit_host_groups: Vec<(Vec<usize>, Vec<String>)> = Vec::new();
+    let mut implicit_deferred_sites: HashSet<usize> = HashSet::new();
+    if options.prune_missing {
+        let mut by_host: std::collections::BTreeMap<(String, Option<u16>), Vec<usize>> =
+            std::collections::BTreeMap::new();
+        for (idx, site) in plan.sites().iter().enumerate() {
+            for seed in &site.seeds {
+                if let Ok(parsed) = url::Url::parse(seed) {
+                    if let Some(host) = parsed.host_str() {
+                        let key = (bare_host(host).to_ascii_lowercase(), parsed.port());
+                        let entry = by_host.entry(key).or_default();
+                        if !entry.contains(&idx) {
+                            entry.push(idx);
+                        }
+                    }
+                }
+            }
+        }
+        for site_indices in by_host.into_values() {
+            if site_indices.len() < 2 {
+                continue;
+            }
+            let mut host_wide_seeds = Vec::new();
+            for &idx in &site_indices {
+                let site = &plan.sites()[idx];
+                let within = site.within_seed_path.unwrap_or(options.within_seed_path);
+                let has_explicit = !site.scope.is_empty()
+                    || options
+                        .scope
+                        .iter()
+                        .any(|scope| scope_matches_site(scope, site, within));
+                if !has_explicit && !within {
+                    implicit_deferred_sites.insert(idx);
+                    host_wide_seeds.extend(site.seeds.iter().cloned());
+                }
+            }
+            if !host_wide_seeds.is_empty() {
+                implicit_host_groups.push((site_indices, host_wide_seeds));
+            }
+        }
+    }
     let mut failed: Vec<String> = Vec::new();
     let mut runs: Vec<PlannedRun> = Vec::new();
     for (site_index, site) in plan.sites().iter().enumerate() {
@@ -2756,6 +2814,13 @@ fn crawl_plan(options: &Options, client: reqwest::blocking::Client) -> Result<()
                 .filter(|(_, sites)| sites.len() > 1 && sites.contains(&site_index))
                 .map(|(scope, _)| scope.clone())
                 .collect();
+            if site_options.scope.is_empty()
+                && site_options.deferred_scope.is_empty()
+                && implicit_deferred_sites.contains(&site_index)
+            {
+                // Defer implicit host-wide pruning when sibling sites share this host.
+                site_options.deferred_scope = site.seeds.clone();
+            }
         } else {
             site_options.scope.clear();
         }
@@ -2843,7 +2908,7 @@ fn crawl_plan(options: &Options, client: reqwest::blocking::Client) -> Result<()
         }
     }
     if options.prune_missing && !interrupt_requested() {
-        prune_contested_plan_scopes(options, &global_scope_sites, &runs)?;
+        prune_contested_plan_scopes(options, &global_scope_sites, &implicit_host_groups, &runs)?;
     }
     if !options.dry_run && !interrupt_requested() {
         schedule.save(&options.index)?;
@@ -2860,13 +2925,37 @@ fn crawl_plan(options: &Options, client: reqwest::blocking::Client) -> Result<()
     }
 }
 
-/// Prune shared global scopes only after every overlapping site completed.
+/// Prune shared global scopes and overlapping implicit host scopes only after
+/// every overlapping site completed discovery.
 fn prune_contested_plan_scopes(
     options: &Options,
     scope_sites: &[Vec<usize>],
+    implicit_host_groups: &[(Vec<usize>, Vec<String>)],
     runs: &[PlannedRun],
 ) -> Result<(), String> {
     let mut index_meta = None::<(LocalIndex, Mutex<UrlMetaStore>)>;
+    let open_index =
+        |index_meta: &mut Option<(LocalIndex, Mutex<UrlMetaStore>)>| -> Result<bool, String> {
+            if index_meta.is_none() {
+                let index = if options.dry_run {
+                    match options.index.join("meta.json").try_exists() {
+                        Ok(true) => Some(LocalIndex::open(&options.index)?),
+                        Ok(false) => None,
+                        Err(error) => return Err(format!("inspect index: {error}")),
+                    }
+                } else {
+                    Some(LocalIndex::open_for_write(&options.index)?)
+                };
+                let Some(index) = index else {
+                    println!("prune: no documents missing");
+                    return Ok(false);
+                };
+                let meta = UrlMetaStore::load(&options.index)
+                    .map_err(|error| format!("load url metadata: {error}"))?;
+                *index_meta = Some((index, Mutex::new(meta)));
+            }
+            Ok(true)
+        };
     for (scope, matching) in options.scope.iter().zip(scope_sites) {
         if matching.len() < 2 {
             continue;
@@ -2888,28 +2977,44 @@ fn prune_contested_plan_scopes(
         for run in complete_runs {
             seen.extend(run.seen_urls.iter().cloned());
         }
-        if index_meta.is_none() {
-            let index = if options.dry_run {
-                match options.index.join("meta.json").try_exists() {
-                    Ok(true) => Some(LocalIndex::open(&options.index)?),
-                    Ok(false) => None,
-                    Err(error) => return Err(format!("inspect index: {error}")),
-                }
-            } else {
-                Some(LocalIndex::open_for_write(&options.index)?)
-            };
-            let Some(index) = index else {
-                println!("prune: no documents missing");
-                continue;
-            };
-            let meta = UrlMetaStore::load(&options.index)
-                .map_err(|error| format!("load url metadata: {error}"))?;
-            index_meta = Some((index, Mutex::new(meta)));
+        if !open_index(&mut index_meta)? {
+            continue;
         }
         let mut scoped = options.clone();
         scoped.scope = vec![scope.clone()];
+        scoped.deferred_scope.clear();
         let (index, meta) = index_meta.as_ref().expect("opened above");
         prune_missing(index, &scoped, &[], &seen, meta)?;
+    }
+    for (matching, host_seeds) in implicit_host_groups {
+        let mut complete_runs = Vec::new();
+        for site_index in matching {
+            if let Some(run) = runs
+                .iter()
+                .find(|run| run.site_index == *site_index && run.complete)
+            {
+                complete_runs.push(run);
+            }
+        }
+        if complete_runs.len() != matching.len() {
+            println!(
+                "prune skipped for shared host: not every overlapping site completed discovery"
+            );
+            continue;
+        }
+        let mut seen = HashSet::new();
+        for run in complete_runs {
+            seen.extend(run.seen_urls.iter().cloned());
+        }
+        if !open_index(&mut index_meta)? {
+            continue;
+        }
+        let mut scoped = options.clone();
+        scoped.scope.clear();
+        scoped.deferred_scope.clear();
+        scoped.within_seed_path = false;
+        let (index, meta) = index_meta.as_ref().expect("opened above");
+        prune_missing(index, &scoped, host_seeds, &seen, meta)?;
     }
     Ok(())
 }
@@ -3220,20 +3325,20 @@ fn fetch(
     // Links that may not be followed still matter to a deletion pass: pages
     // known from an earlier crawl may only be reachable through them.
     let found = if follow || crawl.prune_missing {
-        let (links, truncated) = links(&html, &base);
+        let (links, nofollow_links, truncated) = links_with_nofollow(&html, &base);
         if truncated {
             crawl.note_discovery_incomplete();
         }
-        links
-            .into_iter()
-            .filter(|link| {
-                url::Url::parse(link)
-                    .map(|target| {
-                        same_site(&base, &target) && rustxng::fetch::is_fetchable(&target)
-                    })
-                    .unwrap_or(false)
-            })
-            .collect()
+        let in_scope = |link: &String| {
+            url::Url::parse(link)
+                .map(|target| same_site(&base, &target) && rustxng::fetch::is_fetchable(&target))
+                .unwrap_or(false)
+        };
+        if crawl.prune_missing && !nofollow_links.is_empty() {
+            let blocked: Vec<String> = nofollow_links.into_iter().filter(in_scope).collect();
+            crawl.note_unfollowed(blocked);
+        }
+        links.into_iter().filter(in_scope).collect()
     } else {
         Vec::new()
     };
@@ -6000,6 +6105,134 @@ interval = "24h"
         assert!(
             LocalIndex::open(&options.index).unwrap().has_url(&blocked),
             "one failed overlapping site makes the shared scope incomplete"
+        );
+    }
+
+    #[test]
+    fn same_host_sites_without_scope_keep_both_and_preserve_failed_sibling() {
+        let server = TestServer::new(|_, path, _| match path {
+            "/robots.txt" => reply(200, "", ""),
+            "/a/" => html_with_etag("<title>A</title><p>avalue</p>"),
+            "/b/" => html_with_etag("<title>B</title><p>bvalue</p>"),
+            _ => panic!("unexpected request: {path}"),
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let plan = write_plan(
+            &directory,
+            &format!(
+                "[[site]]\nname = \"a\"\nseeds = [\"{}\"]\ninterval = \"24h\"\n[[site]]\nname = \"b\"\nseeds = [\"{}\"]\ninterval = \"24h\"\n",
+                server.url("/a/"),
+                server.url("/b/"),
+            ),
+        );
+        let mut options = plan_options(&directory, &plan);
+        options.prune_missing = true;
+        options.max_retries = 0;
+
+        let url_a = server.url("/a/").to_string();
+        let url_b = server.url("/b/").to_string();
+        let stale = server.url("/stale/").to_string();
+        {
+            let index = LocalIndex::open_for_write(&options.index).unwrap();
+            index
+                .add(&Page {
+                    url: &stale,
+                    title: "Stale",
+                    body: "stalevalue",
+                    lang: "en",
+                    snippet: "",
+                })
+                .unwrap();
+            index.commit().unwrap();
+        }
+
+        crawl_plan(&options, server.client()).unwrap();
+        let index = LocalIndex::open(&options.index).unwrap();
+        assert!(index.has_url(&url_a), "site a must survive site b crawl");
+        assert!(index.has_url(&url_b), "site b must survive combined prune");
+        assert!(!index.has_url(&stale), "unvisited stale page should prune");
+        drop(index);
+
+        let failing = TestServer::new(|_, path, _| match path {
+            "/robots.txt" => reply(200, "", ""),
+            "/a/" => html_with_etag("<title>A</title><p>avalue</p>"),
+            "/b/" => reply(500, "", "unavailable"),
+            _ => panic!("unexpected request: {path}"),
+        });
+        let plan_fail = write_plan(
+            &directory,
+            &format!(
+                "[[site]]\nname = \"a\"\nseeds = [\"{}\"]\ninterval = \"24h\"\n[[site]]\nname = \"b\"\nseeds = [\"{}\"]\ninterval = \"24h\"\n",
+                failing.url("/a/"),
+                failing.url("/b/"),
+            ),
+        );
+        let mut fail_options = plan_options(&directory, &plan_fail);
+        fail_options.prune_missing = true;
+        fail_options.max_retries = 0;
+        let fail_b = failing.url("/b/").to_string();
+        {
+            let index = LocalIndex::open_for_write(&fail_options.index).unwrap();
+            index
+                .add(&Page {
+                    url: &fail_b,
+                    title: "B",
+                    body: "bvalue",
+                    lang: "en",
+                    snippet: "",
+                })
+                .unwrap();
+            index.commit().unwrap();
+        }
+        assert!(crawl_plan(&fail_options, failing.client()).is_err());
+        assert!(
+            LocalIndex::open(&fail_options.index)
+                .unwrap()
+                .has_url(&fail_b),
+            "site a must not delete site b when site b fails"
+        );
+    }
+
+    #[test]
+    fn rel_nofollow_anchor_suppresses_pruning_of_live_page() {
+        let server = TestServer::new(|_, path, _| match path {
+            "/robots.txt" => reply(200, "", ""),
+            "/" => html_with_etag("<title>Home</title><a rel=\"nofollow\" href=\"/kept\">Keep</a>"),
+            _ => panic!("unexpected request: {path}"),
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let seeds_path = directory.path().join("seeds.txt");
+        let root = server.url("/").to_string();
+        let kept = server.url("/kept").to_string();
+        std::fs::write(&seeds_path, format!("{root}\n")).unwrap();
+
+        let mut options = Options {
+            index: directory.path().join("index"),
+            seeds: Some(seeds_path),
+            use_sitemaps: false,
+            delay_ms: 0,
+            prune_missing: true,
+            ..Options::defaults()
+        };
+        options.max_retries = 0;
+        {
+            let index = LocalIndex::open_for_write(&options.index).unwrap();
+            index
+                .add(&Page {
+                    url: &kept,
+                    title: "Kept",
+                    body: "keptvalue",
+                    lang: "en",
+                    snippet: "",
+                })
+                .unwrap();
+            index.commit().unwrap();
+        }
+
+        crawl_seeds(&options, server.client(), &[root]).unwrap();
+        assert!(
+            LocalIndex::open(&options.index).unwrap().has_url(&kept),
+            "rel=nofollow link must suppress pruning of previously indexed target"
         );
     }
 }
