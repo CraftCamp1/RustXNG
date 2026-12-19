@@ -18,10 +18,15 @@ pub mod scrape_api;
 #[cfg(test)]
 mod ssrf_tests;
 
+use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll};
+use std::time::Duration;
 
 use askama::Template;
 use axum::Router;
+use axum::body::Bytes;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
@@ -82,10 +87,99 @@ impl AppState {
 /// oversized upload would be buffered before it is rejected.
 const MAX_REQUEST_BODY: usize = 64 * 1024;
 
+/// Total time a request body may take to arrive.
+///
+/// Slow request bodies otherwise keep a connection slot open indefinitely.
+/// The deadline applies only while the body is read, never to a response stream.
+pub const REQUEST_BODY_READ_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[derive(Debug)]
+struct RequestBodyTimeout;
+
+impl std::fmt::Display for RequestBodyTimeout {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("request body read timed out")
+    }
+}
+
+impl std::error::Error for RequestBodyTimeout {}
+
+struct BodyReadTimeoutStream {
+    inner: axum::body::BodyDataStream,
+    sleep: Pin<Box<tokio::time::Sleep>>,
+    timed_out: Arc<AtomicBool>,
+}
+
+impl BodyReadTimeoutStream {
+    fn new(body: axum::body::Body, timeout: Duration, timed_out: Arc<AtomicBool>) -> Self {
+        Self {
+            inner: body.into_data_stream(),
+            sleep: Box::pin(tokio::time::sleep(timeout.max(Duration::from_millis(1)))),
+            timed_out,
+        }
+    }
+}
+
+impl futures::Stream for BodyReadTimeoutStream {
+    type Item = Result<Bytes, axum::Error>;
+
+    fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.as_mut().get_mut();
+        if this.timed_out.load(Ordering::Relaxed) {
+            return Poll::Ready(None);
+        }
+        if this.sleep.as_mut().poll(context).is_ready() {
+            this.timed_out.store(true, Ordering::Relaxed);
+            return Poll::Ready(Some(Err(axum::Error::new(RequestBodyTimeout))));
+        }
+        futures::Stream::poll_next(Pin::new(&mut this.inner), context)
+    }
+}
+
+fn with_body_read_deadline(
+    request: axum::extract::Request,
+    timeout: Duration,
+) -> (axum::extract::Request, Arc<AtomicBool>) {
+    use axum::body::HttpBody as _;
+
+    let timed_out = Arc::new(AtomicBool::new(false));
+    let (parts, body) = request.into_parts();
+    if body.is_end_stream() {
+        return (axum::extract::Request::from_parts(parts, body), timed_out);
+    }
+    let body =
+        axum::body::Body::from_stream(BodyReadTimeoutStream::new(body, timeout, timed_out.clone()));
+    (axum::extract::Request::from_parts(parts, body), timed_out)
+}
+
+async fn run_with_body_read_deadline(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+    timeout: Duration,
+) -> Response {
+    let (request, timed_out) = with_body_read_deadline(request, timeout);
+    let response = next.run(request).await;
+    if timed_out.load(Ordering::Relaxed) {
+        return (StatusCode::REQUEST_TIMEOUT, "request body read timed out").into_response();
+    }
+    response
+}
+
 /// The router of the instance.
 pub fn router(state: AppState) -> Router {
+    router_with_body_read_timeout(state, REQUEST_BODY_READ_TIMEOUT)
+}
+
+/// The router with an explicit request-body deadline, for tests and embedded use.
+pub fn router_with_body_read_timeout(state: AppState, body_read_timeout: Duration) -> Router {
     let mcp = if state.searcher.settings.mcp.http {
-        Some(mcp_http::router(state.clone()))
+        Some(
+            mcp_http::router(state.clone()).layer(axum::middleware::from_fn(
+                move |request: axum::extract::Request, next: axum::middleware::Next| async move {
+                    run_with_body_read_deadline(request, next, body_read_timeout).await
+                },
+            )),
+        )
     } else {
         None
     };
@@ -131,6 +225,11 @@ pub fn router(state: AppState) -> Router {
             get(handlers::wordmark_light),
         )
         .fallback(handlers::not_found)
+        .layer(axum::middleware::from_fn(
+            move |request: axum::extract::Request, next: axum::middleware::Next| async move {
+                run_with_body_read_deadline(request, next, body_read_timeout).await
+            },
+        ))
         .layer(axum::extract::DefaultBodyLimit::max(MAX_REQUEST_BODY))
         // Extractor rejections (body too large, malformed query) are rendered
         // by axum as plain text before a handler runs; a JSON caller should
@@ -151,7 +250,7 @@ pub fn router(state: AppState) -> Router {
         }))
         .with_state(state);
     // The MCP endpoint carries its own body limit and session state, so it is
-    // merged after the shared layers instead of inheriting them.
+    // merged after the shared layers; only the request-body deadline is shared.
     match mcp {
         Some(mcp) => router.merge(mcp),
         None => router,
@@ -360,6 +459,8 @@ pub struct IndexTemplate {
     pub categories: Vec<CategoryView>,
     pub engines: Vec<EngineView>,
     pub method: String,
+    /// Validated per-request theme pin; empty lets the cookie script decide.
+    pub theme: String,
     pub autocomplete: String,
     pub autocomplete_min: usize,
     pub error: String,
@@ -442,6 +543,8 @@ pub struct ResultsTemplate {
     pub categories: Vec<CategoryView>,
     pub engines: Vec<EngineView>,
     pub method: String,
+    /// Validated per-request theme pin; empty lets the cookie script decide.
+    pub theme: String,
     pub autocomplete: String,
     pub autocomplete_min: usize,
     pub time_range: String,

@@ -4,7 +4,10 @@
 //! SQLite database file and returns the rows as key/value results.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
+
+use tokio::sync::Semaphore;
 
 use crate::engine::util::ResultBuilder;
 use crate::engine::{
@@ -30,6 +33,7 @@ const DEFAULTS: EngineDefaults = EngineDefaults {
 /// A SQLite database file.
 pub struct Sqlite {
     meta: EngineMeta,
+    permits: Semaphore,
     database: String,
     query_str: String,
     limit: i64,
@@ -52,10 +56,43 @@ impl Sqlite {
         let limit = meta.opt_i64("limit").unwrap_or(10).max(1);
         Ok(Arc::new(Self {
             meta,
+            permits: Semaphore::new(4),
             database,
             query_str,
             limit,
         }))
+    }
+}
+
+/// Interrupts a SQLite query when its watchdog is not stopped in time.
+struct InterruptWatchdog {
+    stop: Option<mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl InterruptWatchdog {
+    fn start(handle: rusqlite::InterruptHandle, timeout: Duration) -> Self {
+        let (stop, wait) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            if wait.recv_timeout(timeout).is_err() {
+                handle.interrupt();
+            }
+        });
+        Self {
+            stop: Some(stop),
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for InterruptWatchdog {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -81,9 +118,19 @@ impl Engine for Sqlite {
     }
 
     fn search_offline(&self, query: &Query, pageno: u32) -> Result<Vec<EngineItem>, EngineError> {
+        // Fail fast rather than queueing another blocking thread behind a stuck database.
+        let _permit = self
+            .permits
+            .try_acquire()
+            .map_err(|_| EngineError::Message("sqlite: too many concurrent queries".into()))?;
+        let timeout = self.meta.timeout.max(Duration::from_millis(100));
         let connection = rusqlite::Connection::open(&self.database).map_err(|error| {
             EngineError::Message(format!("sqlite: cannot open {}: {error}", self.database))
         })?;
+        connection
+            .busy_timeout(timeout)
+            .map_err(|error| EngineError::Message(format!("sqlite: cannot configure: {error}")))?;
+        let _watchdog = InterruptWatchdog::start(connection.get_interrupt_handle(), timeout);
         let offset = i64::from(pageno.saturating_sub(1)) * self.limit;
         let statement = format!(
             "{} LIMIT :limit OFFSET :offset",
@@ -164,6 +211,55 @@ mod tests {
     fn requires_a_database_and_a_select_statement() {
         let bare = EngineConfig::new("sqlite", "sqlite", "", &["general"]);
         assert!(Sqlite::from_config(&bare).is_err());
+    }
+
+    #[test]
+    fn excess_queries_fail_fast_instead_of_queueing() {
+        let engine = engine(":memory:");
+        let permits = (0..4)
+            .map(|_| engine.permits.try_acquire().expect("permit"))
+            .collect::<Vec<_>>();
+        let query = Query::parse("rust", &crate::engine::EngineRegistry::default(), &[]);
+        let error = engine.search_offline(&query, 1).expect_err("busy engine");
+        match error {
+            EngineError::Message(message) => {
+                assert!(message.contains("too many concurrent queries"), "{message}")
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+        drop(permits);
+    }
+
+    #[test]
+    fn long_queries_are_interrupted_at_the_engine_timeout() {
+        let mut config = EngineConfig::new("sqlite", "sqlite", "", &["general"]);
+        config.timeout = Some(0.1);
+        config
+            .extra
+            .insert("database".into(), toml::Value::String(":memory:".into()));
+        config.extra.insert(
+            "query_str".into(),
+            toml::Value::String(
+                "SELECT max(x) AS title FROM (
+                     WITH RECURSIVE cnt(x) AS (
+                         SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 10000000
+                     )
+                     SELECT x FROM cnt
+                 ) WHERE length(:query) >= 0"
+                    .into(),
+            ),
+        );
+        let engine = Sqlite::from_config(&config).expect("engine");
+        let query = Query::parse("rust", &crate::engine::EngineRegistry::default(), &[]);
+        let started = std::time::Instant::now();
+        let error = engine
+            .search_offline(&query, 1)
+            .expect_err("interrupted query");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        match error {
+            EngineError::Message(message) => assert!(message.contains("interrupt"), "{message}"),
+            other => panic!("unexpected error: {other:?}"),
+        }
     }
 
     #[test]

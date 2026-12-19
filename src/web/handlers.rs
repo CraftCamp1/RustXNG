@@ -1,11 +1,10 @@
 //! Request handlers, ported from the view functions of `searx/webapp.py`.
 
-use askama::Template;
 use axum::Form;
 use axum::body::{Body, Bytes};
 use axum::extract::{FromRequest, Query, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
-use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
 use super::limiter::{ClientAddr, LimiterVerdict};
@@ -159,6 +158,7 @@ fn search_form(
         categories,
         engines: engine_views(&state.searcher),
         method: preferences.method,
+        theme: String::new(),
         autocomplete: autocomplete_for(state, mode, preferences.autocomplete),
         autocomplete_min: state.settings().search.autocomplete_min,
         has_error: error.is_some(),
@@ -178,69 +178,39 @@ fn autocomplete_for(
     preferred: String,
 ) -> String {
     if state.searcher.is_local_only() || mode == Some(crate::settings::SearchMode::LocalOnly) {
-        "none".to_string()
-    } else {
-        preferred
+        return "none".to_string();
     }
+    if preferred.trim() == "none" {
+        return "none".to_string();
+    }
+    // The value reaches JavaScript, so only known backend names may pass.
+    preferred
+        .split(',')
+        .map(str::trim)
+        .filter(|backend| crate::autocomplete::BACKENDS.contains(backend))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 const THEMES: [&str; 4] = ["simple", "auto", "dark", "black"];
-
-/// Per-request choices that the page scripts would otherwise take from cookies.
-#[derive(Debug, Default)]
-struct PageOverrides {
-    theme: Option<&'static str>,
-    autocomplete: Option<&'static str>,
-}
-
-impl PageOverrides {
-    /// Rewrites the rendered page; both values come from fixed lists.
-    fn pin(&self, mut html: String) -> String {
-        if let Some(theme) = self.theme {
-            // Appended to the head so it runs after the cookie script.
-            html = html
-                .replacen(
-                    "<html lang=\"en\">",
-                    &format!("<html lang=\"en\" data-theme=\"{theme}\">"),
-                    1,
-                )
-                .replacen(
-                    "</head>",
-                    &format!(
-                        "<script>document.documentElement.dataset.theme = \"{theme}\";</script>\n</head>"
-                    ),
-                    1,
-                );
-        }
-        if let Some(backend) = self.autocomplete {
-            // `/autocompleter` falls back to the cookie unless the script names a backend.
-            html = html.replacen(
-                "if (localOnly) { url += '&backend=none'; }",
-                &format!("url += localOnly ? '&backend=none' : '&backend={backend}';"),
-                1,
-            );
-        }
-        html
-    }
-}
 
 /// Layers the query overrides of one request onto its cookie preferences.
 fn apply_overrides(
     preferences: &mut Preferences,
     params: &SearchParams,
-) -> Result<PageOverrides, String> {
+) -> Result<Option<&'static str>, String> {
     // An empty value counts as omitted.
     fn given(value: &Option<String>) -> Option<&str> {
         value.as_deref().filter(|value| !value.is_empty())
     }
-    let mut page = PageOverrides::default();
+    let mut pinned_theme = None;
     if let Some(theme) = given(&params.theme) {
         let theme = THEMES
             .into_iter()
             .find(|known| *known == theme)
             .ok_or_else(|| format!("theme must be one of {}", THEMES.join(", ")))?;
         preferences.theme = theme.to_string();
-        page.theme = Some(theme);
+        pinned_theme = Some(theme);
     }
     if let Some(backend) = given(&params.autocomplete) {
         let backend = std::iter::once("none")
@@ -253,7 +223,6 @@ fn apply_overrides(
                 )
             })?;
         preferences.autocomplete = backend.to_string();
-        page.autocomplete = Some(backend);
     }
     if let Some(flag) = given(&params.image_proxy) {
         preferences.image_proxy = super::extract_api::strict_flag("image_proxy", Some(flag))?;
@@ -269,7 +238,7 @@ fn apply_overrides(
             .disabled_engines
             .retain(|name| !enabled.contains(name));
     }
-    Ok(page)
+    Ok(pinned_theme)
 }
 
 /// Run a search and render it in the requested format.
@@ -359,8 +328,8 @@ async fn run_search(
         }
     };
 
-    let page = match apply_overrides(&mut preferences, &params) {
-        Ok(page) => page,
+    let pinned_theme = match apply_overrides(&mut preferences, &params) {
+        Ok(theme) => theme,
         Err(message) => return reject(StatusCode::BAD_REQUEST, &message),
     };
 
@@ -542,7 +511,7 @@ async fn run_search(
         _ => results_page(
             &state,
             &preferences,
-            page,
+            pinned_theme,
             &response,
             &params,
             &categories,
@@ -554,7 +523,7 @@ async fn run_search(
 fn results_page(
     state: &AppState,
     preferences: &Preferences,
-    mut page: PageOverrides,
+    pinned_theme: Option<&'static str>,
     response: &SearchResponse,
     params: &SearchParams,
     categories: &[String],
@@ -664,7 +633,6 @@ fn results_page(
     let suspended_engines = super::suspended_engine_views(state.searcher.as_ref());
 
     let autocomplete = autocomplete_for(state, mode, preferences.autocomplete.clone());
-    page.autocomplete = page.autocomplete.filter(|_| autocomplete != "none");
     let template = ResultsTemplate {
         instance_name: state.settings().general.instance_name.clone(),
         version: VERSION.to_string(),
@@ -694,6 +662,7 @@ fn results_page(
         categories: category_views(&state.searcher, categories),
         engines: engine_views(&state.searcher),
         method: preferences.method.clone(),
+        theme: pinned_theme.unwrap_or_default().to_string(),
         autocomplete,
         autocomplete_min: state.settings().search.autocomplete_min,
         time_range: params.time_range.clone().unwrap_or_default(),
@@ -703,11 +672,7 @@ fn results_page(
         has_engine_data: !engine_data.is_empty(),
         engine_data,
     };
-    match template.render() {
-        Ok(body) => Html(page.pin(body)).into_response(),
-        // `render` owns the error response.
-        Err(_) => render(template),
-    }
+    render(template)
 }
 
 /// Whole-request budget of `/autocompleter`.

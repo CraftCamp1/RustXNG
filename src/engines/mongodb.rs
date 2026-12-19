@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::sync::Semaphore;
+
 use crate::engine::util::ResultBuilder;
 use crate::engine::{
     Engine, EngineDefaults, EngineError, EngineItem, EngineMeta, EngineRequest, EngineResponse,
@@ -31,6 +33,7 @@ const DEFAULTS: EngineDefaults = EngineDefaults {
 /// A MongoDB collection.
 pub struct Mongodb {
     meta: EngineMeta,
+    permits: Semaphore,
     host: String,
     port: u16,
     username: String,
@@ -52,6 +55,7 @@ impl Mongodb {
             return Err("mongodb requires the database, collection and key options".into());
         }
         Ok(Arc::new(Self {
+            permits: Semaphore::new(4),
             host: meta.opt_str("host").unwrap_or("127.0.0.1").to_string(),
             port: meta
                 .opt_i64("port")
@@ -108,6 +112,11 @@ impl Engine for Mongodb {
         use bson::doc;
         use futures::TryStreamExt;
 
+        // Fail fast rather than queueing another blocking thread behind a stuck database.
+        let _permit = self
+            .permits
+            .try_acquire()
+            .map_err(|_| EngineError::Message("mongodb: too many concurrent queries".into()))?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -119,11 +128,17 @@ impl Engine for Mongodb {
         let skip = u64::from(pageno.saturating_sub(1)) * u64::from(self.results_per_page);
 
         runtime.block_on(async move {
-            let client = mongodb::Client::with_uri_str(self.connection_uri())
+            let connection_uri = self.connection_uri();
+            let mut options = mongodb::options::ClientOptions::parse(connection_uri.as_str())
                 .await
                 .map_err(|error| {
-                    EngineError::Message(format!("mongodb: cannot connect: {error}"))
+                    EngineError::Message(format!("mongodb: invalid connection URI: {error}"))
                 })?;
+            options.connect_timeout = Some(timeout);
+            options.server_selection_timeout = Some(timeout);
+            let client = mongodb::Client::with_options(options).map_err(|error| {
+                EngineError::Message(format!("mongodb: cannot connect: {error}"))
+            })?;
             let collection = client
                 .database(&self.database)
                 .collection::<bson::Document>(&self.collection);
@@ -138,6 +153,7 @@ impl Engine for Mongodb {
                     .find(filter.clone())
                     .skip(skip)
                     .limit(i64::from(self.results_per_page))
+                    .max_time(timeout)
                     .await
                     .map_err(|error| {
                         EngineError::Message(format!("mongodb: query failed: {error}"))

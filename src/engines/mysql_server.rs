@@ -5,6 +5,9 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::sync::Semaphore;
 
 use crate::engine::util::ResultBuilder;
 use crate::engine::{
@@ -27,6 +30,12 @@ const DEFAULTS: EngineDefaults = EngineDefaults {
     timeout: 5.0,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SqlFlavor {
+    Mysql,
+    Mariadb,
+}
+
 /// Connection settings shared by the MySQL and MariaDB engines.
 pub(crate) struct SqlConnection {
     pub(crate) host: String,
@@ -36,6 +45,9 @@ pub(crate) struct SqlConnection {
     pub(crate) password: String,
     pub(crate) query_str: String,
     pub(crate) limit: i64,
+    timeout: Duration,
+    flavor: SqlFlavor,
+    permits: Semaphore,
 }
 
 impl SqlConnection {
@@ -58,6 +70,13 @@ impl SqlConnection {
             password: meta.opt_str("password").unwrap_or("").to_string(),
             query_str,
             limit: meta.opt_i64("limit").unwrap_or(10).max(1),
+            timeout: meta.timeout.max(Duration::from_millis(100)),
+            flavor: if engine == "mariadb_server" {
+                SqlFlavor::Mariadb
+            } else {
+                SqlFlavor::Mysql
+            },
+            permits: Semaphore::new(4),
         })
     }
 
@@ -68,19 +87,38 @@ impl SqlConnection {
         pageno: u32,
     ) -> Result<Vec<BTreeMap<String, String>>, String> {
         use mysql::prelude::Queryable;
+        // Fail fast rather than queueing another blocking thread behind a stuck database.
+        let _permit = self
+            .permits
+            .try_acquire()
+            .map_err(|_| "sql: too many concurrent queries".to_string())?;
         let options = mysql::OptsBuilder::new()
             .ip_or_hostname(Some(self.host.clone()))
             .tcp_port(self.port)
             .db_name(Some(self.database.clone()))
             .user(Some(self.username.clone()))
-            .pass(Some(self.password.clone()));
+            .pass(Some(self.password.clone()))
+            .tcp_connect_timeout(Some(self.timeout))
+            .read_timeout(Some(self.timeout))
+            .write_timeout(Some(self.timeout));
         let pool =
             mysql::Pool::new(options).map_err(|error| format!("mysql: cannot connect: {error}"))?;
         let mut connection = pool
             .get_conn()
             .map_err(|error| format!("mysql: cannot connect: {error}"))?;
+        if self.flavor == SqlFlavor::Mariadb {
+            let seconds = self.timeout.as_secs_f64();
+            connection
+                .query_drop(format!("SET SESSION max_statement_time = {seconds:.3}"))
+                .map_err(|error| format!("mysql: cannot set the statement timeout: {error}"))?;
+        }
         let offset = i64::from(pageno.saturating_sub(1)) * self.limit;
-        let statement = format!("{} LIMIT {} OFFSET {}", self.query_str, self.limit, offset);
+        let statement = format!(
+            "{} LIMIT {} OFFSET {}",
+            self.select_statement(),
+            self.limit,
+            offset
+        );
         let rows: Vec<mysql::Row> = connection
             .exec(statement.as_str(), (query,))
             .map_err(|error| format!("mysql: query failed: {error}"))?;
@@ -97,6 +135,19 @@ impl SqlConnection {
             collected.push(map);
         }
         Ok(collected)
+    }
+
+    /// MySQL accepts execution bounds only as an optimizer hint.
+    fn select_statement(&self) -> String {
+        if self.flavor != SqlFlavor::Mysql {
+            return self.query_str.clone();
+        }
+        let milliseconds = self.timeout.as_millis().max(1).min(u64::MAX as u128);
+        let mut statement = String::with_capacity(self.query_str.len() + 48);
+        statement.push_str(&self.query_str[..6]);
+        statement.push_str(&format!(" /*+ MAX_EXECUTION_TIME({milliseconds}) */"));
+        statement.push_str(&self.query_str[6..]);
+        statement
     }
 }
 
@@ -189,6 +240,7 @@ mod tests {
         let engine = MysqlServer::from_config(&config()).expect("engine");
         assert_eq!(engine.connection.host, "127.0.0.1");
         assert_eq!(engine.connection.port, 3306);
+        assert_eq!(engine.connection.permits.available_permits(), 4);
         assert!(engine.is_offline());
     }
 

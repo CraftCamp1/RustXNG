@@ -19,7 +19,11 @@
     var request = new AbortController();
     controller = request;
     var url = '/autocompleter?q=' + encodeURIComponent(query);
+{% if autocomplete != "none" && autocomplete != "" %}
+    url += localOnly ? '&backend=none' : '&backend={{ autocomplete }}';
+{% else %}
     if (localOnly) { url += '&backend=none'; }
+{% endif %}
     fetch(url, { signal: request.signal })
       .then(function (response) { return response.json(); })
       .then(function (suggestions) {

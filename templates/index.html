@@ -1,10 +1,11 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en"{% if theme != "" %} data-theme="{{ theme }}"{% endif %}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ instance_name }}</title>
 {% include "theme.html" %}
+{% if theme != "" %}<script>document.documentElement.dataset.theme = "{{ theme }}";</script>{% endif %}
 <link rel="stylesheet" href="/static/style.css">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="search" type="application/opensearchdescription+xml" href="/opensearch.xml" title="{{ instance_name }}">

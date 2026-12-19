@@ -5,6 +5,9 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::sync::Semaphore;
 
 use crate::engine::util::ResultBuilder;
 use crate::engine::{
@@ -30,6 +33,7 @@ const DEFAULTS: EngineDefaults = EngineDefaults {
 /// A PostgreSQL connection description.
 pub struct Postgresql {
     meta: EngineMeta,
+    permits: Semaphore,
     host: String,
     port: u16,
     database: String,
@@ -60,6 +64,7 @@ impl Postgresql {
         let limit = meta.opt_i64("limit").unwrap_or(10).max(1);
         Ok(Arc::new(Self {
             meta,
+            permits: Semaphore::new(4),
             host,
             port,
             database,
@@ -70,11 +75,25 @@ impl Postgresql {
         }))
     }
 
-    fn connection_string(&self) -> String {
-        format!(
-            "host={} port={} dbname={} user={} password={} connect_timeout=5",
-            self.host, self.port, self.database, self.username, self.password
-        )
+    fn config(&self) -> postgres::Config {
+        let timeout = self.meta.timeout.max(Duration::from_millis(100));
+        let milliseconds = timeout.as_millis().max(1).min(u128::from(i32::MAX as u32));
+        let options = format!("-c statement_timeout={milliseconds} -c lock_timeout={milliseconds}");
+        let mut config = postgres::Config::new();
+        config
+            .host(&self.host)
+            .port(self.port)
+            .dbname(&self.database)
+            .user(&self.username)
+            .password(self.password.clone())
+            .connect_timeout(timeout)
+            .tcp_user_timeout(timeout)
+            // Probes bound a peer that acknowledges the query and then goes silent.
+            .keepalives_idle(timeout)
+            .keepalives_interval(timeout)
+            .keepalives_retries(1)
+            .options(&options);
+        config
     }
 }
 
@@ -104,10 +123,14 @@ impl Engine for Postgresql {
     fn search_offline(&self, query: &Query, pageno: u32) -> Result<Vec<EngineItem>, EngineError> {
         let offset = i64::from(pageno.saturating_sub(1)) * self.limit;
         let statement = format!("{} LIMIT {} OFFSET {}", self.query_str, self.limit, offset);
-        let mut client = postgres::Client::connect(&self.connection_string(), postgres::NoTls)
-            .map_err(|error| {
-                EngineError::Message(format!("postgresql: cannot connect: {error}"))
-            })?;
+        // Fail fast rather than queueing another blocking thread behind a stuck database.
+        let _permit = self
+            .permits
+            .try_acquire()
+            .map_err(|_| EngineError::Message("postgresql: too many concurrent queries".into()))?;
+        let mut client = self.config().connect(postgres::NoTls).map_err(|error| {
+            EngineError::Message(format!("postgresql: cannot connect: {error}"))
+        })?;
         let rows = client
             .query(&statement, &[&query.query_text()])
             .map_err(|error| EngineError::Message(format!("postgresql: query failed: {error}")))?;
@@ -176,7 +199,8 @@ mod tests {
         assert_eq!(engine.host, "127.0.0.1");
         assert_eq!(engine.port, 5432);
         assert_eq!(engine.limit, 10);
-        assert!(engine.connection_string().contains("dbname=searx"));
+        assert_eq!(engine.config().get_dbname(), Some("searx"));
+        assert_eq!(engine.permits.available_permits(), 4);
         assert!(engine.is_offline());
     }
 
