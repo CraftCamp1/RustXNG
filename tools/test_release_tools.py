@@ -6,7 +6,7 @@ import tomllib
 import unittest
 from pathlib import Path
 
-from release_tools import check_binary, may_promote, asset_names, ci_gate, notes, validate_version, verify_assets, version
+from release_tools import check_binary, is_prerelease, may_promote, asset_names, ci_gate, notes, validate_version, verify_assets, version
 
 
 class ReleasePolicyTests(unittest.TestCase):
@@ -15,11 +15,32 @@ class ReleasePolicyTests(unittest.TestCase):
         self.assertTrue(may_promote('v0.27.0', 'v0.27.0'))
         self.assertTrue(may_promote('v0.28.0', 'v0.27.9'))
 
+    def test_prereleases_never_promote_latest_and_stable_promotes_over_rc(self):
+        self.assertTrue(is_prerelease('v1.0.0-rc.1'))
+        self.assertTrue(is_prerelease('v1.0.0-rc.12'))
+        self.assertFalse(is_prerelease('v1.0.0'))
+        self.assertFalse(may_promote('v1.0.0-rc.1', 'v0.95.0'))
+        self.assertFalse(may_promote('v1.0.0-rc.2', 'v1.0.0-rc.1'))
+        self.assertTrue(may_promote('v1.0.0', 'v1.0.0-rc.1'))
+        with self.assertRaises(ValueError):
+            may_promote('v1.0.0-rc.1', 'not-a-tag')
+
     def test_tag_versions_are_strict(self):
         self.assertEqual(version('v0.27.0'), '0.27.0')
-        for tag in ['v01.2.3', 'v1.2', 'v1.2.3/../x', 'main', 'v1.2.3-rc.1']:
+        self.assertEqual(version('v1.0.0-rc.1'), '1.0.0-rc.1')
+        self.assertEqual(version('v1.0.0-rc.12'), '1.0.0-rc.12')
+        for tag in ['v01.2.3', 'v1.2', 'v1.2.3/../x', 'main', 'v1.2.3-rc.0', 'v1.2.3-rc', 'v1.2.3-beta.1', 'v1.2.3-rc.01']:
             with self.assertRaises(ValueError):
                 version(tag)
+
+    def test_prerelease_notes_and_version_validation(self):
+        text = '## [1.0.0-rc.1](url) (2026-12-19)\n\nRelease candidate.\n## [0.95.0]\nPrev.'
+        self.assertEqual(notes(text, 'v1.0.0-rc.1'), '# RustXNG v1.0.0-rc.1\n\nRelease candidate.\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/'Cargo.toml').write_text('[package]\nname="rustxng"\nversion="1.0.0-rc.1"\n')
+            (root/'Cargo.lock').write_text('[[package]]\nname="rustxng"\nversion="1.0.0-rc.1"\n')
+            validate_version(root, 'v1.0.0-rc.1')
 
     def test_changelog_heading_is_literal_and_does_not_consume_next_release(self):
         text = '## [Unreleased]\nfuture\n## [0.27.0](url) (date)\n\nFixed.\n## [0.26.0]\nOld.'

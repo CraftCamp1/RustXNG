@@ -23,7 +23,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Stable version tag, e.g. v0.27.0'
+        description: 'Version tag, e.g. v0.80.0 or v1.0.0-rc.1'
         required: true
         type: string
       source_ref:
@@ -395,6 +395,27 @@ jobs:
           PUBLISHED: ${{ needs.stage.outputs.published }}
         run: |
           set -euo pipefail
+          verify_container() {
+            image="${IMAGE:-ghcr.io/${GITHUB_REPOSITORY,,}}"
+            if [ -z "$DIGEST" ]; then
+              DIGEST=$(docker buildx imagetools inspect "$image:${RELEASE_TAG#v}" | awk '/^Digest:/ {print $2; exit}')
+            fi
+            [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+            docker pull "$image@$DIGEST"
+            revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image@$DIGEST")
+            test "$revision" = "$SOURCE_SHA"
+            bash tools/smoke_container.sh "$image@$DIGEST" "${RELEASE_TAG#v}"
+          }
+
+          prerelease=$(python3 tools/release_tools.py is-prerelease --tag "$RELEASE_TAG")
+          if [ "$prerelease" = true ]; then
+            verify_container
+            if [ "$PUBLISHED" != true ]; then
+              gh release edit "$RELEASE_TAG" --draft=false --prerelease --latest=false
+            fi
+            echo 'Pre-release verified and published; stable image aliases are unchanged.'
+            exit 0
+          fi
           current=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
           promote=$(python3 tools/release_tools.py promote --tag "$RELEASE_TAG" --current-tag "$current")
           if [ "$promote" != true ]; then
@@ -402,15 +423,7 @@ jobs:
             echo 'Historical release verified; stable image aliases are unchanged.'
             exit 0
           fi
-          image="${IMAGE:-ghcr.io/${GITHUB_REPOSITORY,,}}"
-          if [ -z "$DIGEST" ]; then
-            DIGEST=$(docker buildx imagetools inspect "$image:${RELEASE_TAG#v}" | awk '/^Digest:/ {print $2; exit}')
-          fi
-          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
-          docker pull "$image@$DIGEST"
-          revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image@$DIGEST")
-          test "$revision" = "$SOURCE_SHA"
-          bash tools/smoke_container.sh "$image@$DIGEST" "${RELEASE_TAG#v}"
+          verify_container
           if [ "$PUBLISHED" != true ]; then gh release edit "$RELEASE_TAG" --draft=false --latest; fi
           minor="${RELEASE_TAG%.*}"
           docker buildx imagetools create --tag "$image:latest" --tag "$image:${minor#v}" "$image@$DIGEST"
