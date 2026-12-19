@@ -143,11 +143,15 @@ impl SqlConnection {
             return self.query_str.clone();
         }
         let milliseconds = self.timeout.as_millis().max(1).min(u64::MAX as u128);
-        let mut statement = String::with_capacity(self.query_str.len() + 48);
-        statement.push_str(&self.query_str[..6]);
-        statement.push_str(&format!(" /*+ MAX_EXECUTION_TIME({milliseconds}) */"));
-        statement.push_str(&self.query_str[6..]);
-        statement
+        let hint = format!("MAX_EXECUTION_TIME({milliseconds})");
+        let (head, rest) = self.query_str.split_at(6);
+        let body = rest.trim_start();
+        // MySQL honours one hint block only, so extend an existing one.
+        if let Some(existing) = body.strip_prefix("/*+") {
+            format!("{head} /*+ {hint}{existing}")
+        } else {
+            format!("{head} /*+ {hint} */ {body}")
+        }
     }
 }
 
@@ -233,6 +237,26 @@ mod tests {
     fn requires_a_select_statement() {
         let bare = EngineConfig::new("mysql", "mysql_server", "", &["general"]);
         assert!(MysqlServer::from_config(&bare).is_err());
+    }
+
+    #[test]
+    fn the_execution_bound_joins_an_existing_hint_block() {
+        let mut settings = config();
+        settings.extra.insert(
+            "query_str".into(),
+            toml::Value::String("SELECT /*+ NO_ICP(docs) */ * FROM docs".into()),
+        );
+        settings.timeout = Some(2.0);
+        let engine = MysqlServer::from_config(&settings).expect("engine");
+        assert_eq!(
+            engine.connection.select_statement(),
+            "SELECT /*+ MAX_EXECUTION_TIME(2000) NO_ICP(docs) */ * FROM docs"
+        );
+        let plain = MysqlServer::from_config(&config()).expect("engine");
+        assert_eq!(
+            plain.connection.select_statement(),
+            "SELECT /*+ MAX_EXECUTION_TIME(5000) */ * FROM docs WHERE body = ?"
+        );
     }
 
     #[test]

@@ -314,7 +314,7 @@ fn engine_redirect_policy(
 /// Concurrent media reads allowed in one process.
 ///
 /// Every media response is buffered in memory (up to 8 MiB for an image), so
-/// an unbounded fan-out from `/image_proxy` or `/favicon_proxy` is a memory and
+/// an unbounded fan-out from `/image_proxy` is a memory and
 /// upstream-load amplifier. Four keeps the worst case near 32 MiB.
 const MAX_CONCURRENT_MEDIA: usize = 4;
 

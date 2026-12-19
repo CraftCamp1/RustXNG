@@ -1231,8 +1231,7 @@ pub(super) fn lock_operation(path: &Path) -> Result<File, String> {
             .truncate(false),
     )
     .map_err(|error| format!("open operation lock {lock:?}: {error}"))?;
-    file.try_lock()
-        .map_err(|error| format!("lock index writer {path:?}: {error}"))?;
+    try_lock_with_grace(&file).map_err(|error| format!("lock index writer {path:?}: {error}"))?;
     let recovery = sibling(path, "rxng-recovery")?;
     match recovery.symlink_metadata() {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(file),
@@ -1240,6 +1239,20 @@ pub(super) fn lock_operation(path: &Path) -> Result<File, String> {
         Ok(_) => Err(format!(
             "an interrupted index replacement left the original at {recovery:?}"
         )),
+    }
+}
+
+/// Retries briefly: a concurrent fork can hold an inherited copy of the lock
+/// until its child reaches exec, which only looks like a second writer.
+fn try_lock_with_grace(file: &File) -> Result<(), std::fs::TryLockError> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
+    loop {
+        match file.try_lock() {
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            result => return result,
+        }
     }
 }
 

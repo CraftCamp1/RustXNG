@@ -305,6 +305,7 @@ async fn format_extractor_errors(
     if !matches!(
         status,
         axum::http::StatusCode::BAD_REQUEST
+            | axum::http::StatusCode::REQUEST_TIMEOUT
             | axum::http::StatusCode::PAYLOAD_TOO_LARGE
             | axum::http::StatusCode::UNSUPPORTED_MEDIA_TYPE
             | axum::http::StatusCode::UNPROCESSABLE_ENTITY

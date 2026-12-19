@@ -104,17 +104,29 @@ async fn stalled_post_bodies_time_out_without_blocking_streaming_responses() {
         .method("POST")
         .uri("/search")
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header(header::ACCEPT, "application/json")
         .body(stalled_body(b"q=rust&format=json&"))
         .unwrap();
     let response = tokio::time::timeout(Duration::from_secs(2), app.clone().oneshot(request))
         .await
         .expect("the stalled form body must not hang")
         .unwrap();
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
     assert_eq!(
-        response.status(),
+        status,
         StatusCode::REQUEST_TIMEOUT,
         "unexpected slow-body status: {}",
         body_text(response).await
+    );
+    assert!(
+        content_type.starts_with("application/json"),
+        "a JSON caller must get a JSON timeout error, got {content_type:?}"
     );
     assert!(
         started.elapsed() < Duration::from_secs(2),
