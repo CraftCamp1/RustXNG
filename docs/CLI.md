@@ -42,8 +42,10 @@ and `--port` also accept the `--flag=value` form.
 - `standard` — keyless providers that allow automated use (default).
 - `full` — standard plus engines whose terms forbid automated access (private
   use only; read their terms first).
-- `clean` — documented public APIs and your own crawl only; zero external
-  engines, honest `/readyz` = not ready without a local index.
+- `clean` — your own crawl and Wikipedia-dump indexes only; zero external
+  search engines. Requests that read a URL (such as `/scrape`, MCP `read_page`
+  or `research` page reads) still fetch it. `/readyz` reports not ready without
+  a local index.
 
 ### Environment variables
 

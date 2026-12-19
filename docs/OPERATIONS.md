@@ -95,10 +95,12 @@ rustxng-index stats   --index /var/lib/rustxng/index-docs
 The release tooling is repository-local and works from any checkout:
 
 ```bash
-python3 tools/release_tools.py validate --root . --tag v0.70.1   # tag/Cargo.toml/Cargo.lock agree
-python3 tools/release_tools.py manifest --tag v0.70.1 --sha <commit> --targets <targets…>
-python3 tools/release_tools.py verify   --tag v0.70.1 --dist dist --sha <commit> --targets <targets…>
-python3 tools/release_tools.py binary   --tag v0.70.1 --target x86_64-unknown-linux-gnu --binary dist/…
+# Derive the tag from Cargo.toml (Python 3.11+).
+TAG="v$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
+python3 tools/release_tools.py validate --root . --tag "$TAG"   # tag/Cargo.toml/Cargo.lock agree
+python3 tools/release_tools.py manifest --tag "$TAG" --sha <commit> --targets <targets…>
+python3 tools/release_tools.py verify   --tag "$TAG" --dist dist --sha <commit> --targets <targets…>
+python3 tools/release_tools.py binary   --tag "$TAG" --target x86_64-unknown-linux-gnu --binary dist/…
 cargo build --release --locked && cargo audit && cargo publish --locked
 ```
 

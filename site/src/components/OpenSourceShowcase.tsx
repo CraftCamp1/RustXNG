@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { type KeyboardEvent, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 
 export type SiteLang = 'ja' | 'en';
@@ -138,6 +138,28 @@ rustxng --bind 127.0.0.1 --port 29483`,
   },
 ];
 
+// Roving-focus keys for a horizontal tablist with automatic activation.
+function onTabKeyDown<T extends string>(
+  event: KeyboardEvent<HTMLButtonElement>,
+  ids: readonly T[],
+  current: T,
+  prefix: string,
+  select: (id: T) => void,
+) {
+  const index = ids.indexOf(current);
+  const target: Record<string, number> = {
+    ArrowLeft: (index - 1 + ids.length) % ids.length,
+    ArrowRight: (index + 1) % ids.length,
+    Home: 0,
+    End: ids.length - 1,
+  };
+  if (!(event.key in target)) return;
+  event.preventDefault();
+  const next = ids[target[event.key]];
+  select(next);
+  document.getElementById(`${prefix}-tab-${next}`)?.focus();
+}
+
 export function OpenSourceShowcase({ lang }: OpenSourceShowcaseProps) {
   const [stage, setStage] = useState<StageId>('search');
   const [installId, setInstallId] = useState<InstallId>('cargo');
@@ -179,7 +201,11 @@ export function OpenSourceShowcase({ lang }: OpenSourceShowcaseProps) {
           {/* Unified terminal frame (no nested SaaS cards) */}
           <div className="os-panel mt-8 overflow-hidden rounded-xl">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b hairline bg-[var(--surface)] px-4 py-2.5">
-              <div className="flex items-center gap-1" role="tablist">
+              <div
+                className="flex items-center gap-1"
+                role="tablist"
+                aria-label={lang === 'ja' ? '動作例' : 'Examples'}
+              >
                 {TERMINAL_DEMOS.map((item) => {
                   const selected = item.id === stage;
                   return (
@@ -187,8 +213,20 @@ export function OpenSourceShowcase({ lang }: OpenSourceShowcaseProps) {
                       key={item.id}
                       type="button"
                       role="tab"
+                      id={`demo-tab-${item.id}`}
+                      aria-controls="demo-panel"
                       aria-selected={selected}
+                      tabIndex={selected ? 0 : -1}
                       onClick={() => setStage(item.id)}
+                      onKeyDown={(event) =>
+                        onTabKeyDown(
+                          event,
+                          TERMINAL_DEMOS.map((t) => t.id),
+                          item.id,
+                          'demo',
+                          setStage,
+                        )
+                      }
                       className="font-mono-tech cursor-pointer rounded-md px-3 py-1.5 text-[12px] transition-colors"
                       style={{
                         backgroundColor: selected
@@ -230,7 +268,13 @@ export function OpenSourceShowcase({ lang }: OpenSourceShowcaseProps) {
               </button>
             </div>
 
-            <div className="bg-[var(--bg)] p-5 sm:p-7">
+            <div
+              id="demo-panel"
+              role="tabpanel"
+              aria-labelledby={`demo-tab-${stage}`}
+              tabIndex={0}
+              className="bg-[var(--bg)] p-5 sm:p-7"
+            >
               <div className="font-mono-tech overflow-x-auto text-[12.5px] leading-[1.85]">
                 <div className="text-[var(--ink)]">
                   <span className="mr-2.5 select-none text-[var(--accent-bright)]">
@@ -263,12 +307,12 @@ export function OpenSourceShowcase({ lang }: OpenSourceShowcaseProps) {
             </div>
             <div>
               <h3 className="text-[15px] font-bold text-[var(--ink)]">
-                {lang === 'ja' ? '既定でローカル完結' : 'Local by default'}
+                {lang === 'ja' ? 'ループバック待受' : 'Loopback by default'}
               </h3>
               <p className="mt-2 mb-0 text-[13.5px] leading-[1.8] text-[var(--ink-secondary)]">
                 {lang === 'ja'
-                  ? '127.0.0.1 待受・テレメトリなし。公開 IP と robots.txt を検証。'
-                  : 'Loopback bind, zero telemetry, public-IP and robots.txt checks.'}
+                  ? '127.0.0.1 待受・テレメトリなし。公開 IP と robots.txt を検証。待受先の制限はオフライン検索ではありません。'
+                  : 'Loopback bind, zero telemetry, public-IP and robots.txt checks. A loopback bind is not offline search.'}
               </p>
             </div>
             <div>
@@ -296,15 +340,19 @@ export function OpenSourceShowcase({ lang }: OpenSourceShowcaseProps) {
                     name: 'Standard',
                     flag: '既定',
                     flagEn: 'default',
-                    descJa: 'API キー不要の 35 公開 API・RSS・ローカル索引',
-                    descEn: '35 keyless APIs, RSS feeds, and local indexes',
+                    descJa:
+                      '厳選した外部提供元（API キー不要の 35 公開 API・RSS）と Wikipedia 補完を使い、ローカル索引も統合',
+                    descEn:
+                      'Curated external providers (35 keyless APIs and RSS feeds) with Wikipedia autocomplete, plus local indexes',
                   },
                   {
                     name: 'Clean',
                     flag: '--profile clean',
                     flagEn: '--profile clean',
-                    descJa: 'ローカル索引と Wikipedia のみ（外部通信なし）',
-                    descEn: 'Local crawl and Wikipedia indexes only',
+                    descJa:
+                      'オフライン検索：ローカルのクロール索引と Wikipedia ダンプ索引のみ',
+                    descEn:
+                      'Offline search: local crawl and Wikipedia-dump indexes only',
                   },
                   {
                     name: 'Full',
@@ -409,14 +457,32 @@ export function OpenSourceShowcase({ lang }: OpenSourceShowcaseProps) {
 
           <div className="os-panel mt-8 overflow-hidden rounded-xl">
             <div className="flex items-center justify-between border-b hairline bg-[var(--surface)] px-4 py-2.5">
-              <div className="flex items-center gap-1">
+              <div
+                className="flex items-center gap-1"
+                role="tablist"
+                aria-label={lang === 'ja' ? 'インストール方法' : 'Install method'}
+              >
                 {INSTALL_TABS.map((t) => {
                   const active = t.id === installId;
                   return (
                     <button
                       key={t.id}
                       type="button"
+                      role="tab"
+                      id={`install-tab-${t.id}`}
+                      aria-controls="install-panel"
+                      aria-selected={active}
+                      tabIndex={active ? 0 : -1}
                       onClick={() => setInstallId(t.id)}
+                      onKeyDown={(event) =>
+                        onTabKeyDown(
+                          event,
+                          INSTALL_TABS.map((tab) => tab.id),
+                          t.id,
+                          'install',
+                          setInstallId,
+                        )
+                      }
                       className="font-mono-tech cursor-pointer rounded-md px-3 py-1.5 text-[12px] transition-colors"
                       style={{
                         backgroundColor: active ? 'var(--bg)' : 'transparent',
@@ -453,9 +519,16 @@ export function OpenSourceShowcase({ lang }: OpenSourceShowcaseProps) {
               </button>
             </div>
 
-            <pre className="font-mono-tech m-0 overflow-x-auto bg-[var(--bg)] p-6 text-[13px] leading-[1.9] text-[var(--ink)]">
-              {activeInstall.cmd}
-            </pre>
+            <div
+              id="install-panel"
+              role="tabpanel"
+              aria-labelledby={`install-tab-${installId}`}
+              tabIndex={0}
+            >
+              <pre className="font-mono-tech m-0 overflow-x-auto bg-[var(--bg)] p-6 text-[13px] leading-[1.9] text-[var(--ink)]">
+                {activeInstall.cmd}
+              </pre>
+            </div>
           </div>
         </div>
       </section>

@@ -1,5 +1,5 @@
-# Keep at least one replica serving during voluntary disruptions
-# (node drains, cluster autoscaler evictions).
+# Evict at most one pod at a time. `minAvailable: 1` would block node drains
+# while the Deployment runs a single replica.
 
 apiVersion: policy/v1
 kind: PodDisruptionBudget
@@ -8,7 +8,7 @@ metadata:
   labels:
     app: rustxng
 spec:
-  minAvailable: 1
+  maxUnavailable: 1
   selector:
     matchLabels:
       app: rustxng

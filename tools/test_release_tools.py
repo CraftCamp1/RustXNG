@@ -3,6 +3,7 @@ import shutil
 import subprocess
 import tempfile
 import struct
+import sys
 import json
 import tomllib
 import unittest
@@ -145,7 +146,11 @@ class ReleasePolicyTests(unittest.TestCase):
         self.assertTrue(requires_supply_chain_assets('v1.0.0-rc.1'))
         self.assertTrue(requires_supply_chain_assets('v1.0.0'))
 
-    @unittest.skipUnless(shutil.which('sha256sum') and shutil.which('bash'), 'requires bash and sha256sum')
+    # Mirrors release.yml, which needs GNU `find -printf`; BSD find lacks it.
+    @unittest.skipUnless(
+        sys.platform == 'linux' and shutil.which('sha256sum') and shutil.which('bash'),
+        'requires Linux GNU find, bash, and sha256sum',
+    )
     def test_aggregate_sha256sums_pipeline_excludes_itself_and_verifies_round_trip(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

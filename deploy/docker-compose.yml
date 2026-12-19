@@ -12,10 +12,14 @@
 #
 #   [search]
 #   local_index_path = "/var/lib/rustxng/index-docs"
+#
+# Internet-facing instances need the settings listed in deploy/README.md.
 
 services:
   rustxng:
-    image: ghcr.io/rustxng/rustxng:latest
+    # Pin a release, never `latest`. Digest form: ghcr.io/rustxng/rustxng@sha256:<digest>
+    # Release candidates use their version tag, e.g. :1.0.0-rc.1
+    image: ghcr.io/rustxng/rustxng:0.95.0
     container_name: rustxng
     restart: unless-stopped
     user: "10001:10001"

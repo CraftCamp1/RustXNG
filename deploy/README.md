@@ -8,13 +8,68 @@ RustXNG as a non-root user and exposes `/healthz` and `/readyz` for probes.
 | Docker Compose | [docker-compose.yml](docker-compose.yml) | single host, quickest start |
 | Docker / Podman | `docker run` below | single container without Compose |
 | systemd | [systemd/rustxng.service](systemd/rustxng.service) | bare-metal or VM, no container runtime |
-| Kubernetes | [kubernetes/](kubernetes/deployment.yaml) | multi-replica clusters |
+| Kubernetes | [kubernetes/](kubernetes/deployment.yaml) | clusters |
 | Reverse proxy | [proxy/nginx.conf](proxy/nginx.conf), [proxy/Caddyfile](proxy/Caddyfile) | public HTTPS endpoint |
+
+## Before exposing an instance to the internet
+
+The shipped defaults are for loopback use. For any internet-facing deployment,
+set all of the following in the deployed `settings.toml`:
+
+- **Public URL:** `server.base_url`, for example
+  `"https://search.example.org/"`.
+- **Stable secret:** `server.secret_key`, for example the output of
+  `openssl rand -hex 32`. An empty value generates a new key at every start and
+  in every replica.
+- **Limiter:** `server.limiter = true`, or the table form below.
+- **Trusted proxies:** `X-Forwarded-For` and `X-Real-IP` are honoured only when
+  the direct peer is a trusted proxy. With `server.limiter = true`, only
+  loopback (`127.0.0.0/8`, `::1`) is trusted, which fits a proxy on the same
+  host as a systemd install.
+
+Behind Compose, `docker run` or Kubernetes the proxy is usually not a loopback
+peer, so every client would share one limit. Delete the `limiter = ...` line
+under `[server]`, then add this table after the last `[server]` key, just before
+`[search]`:
+
+```toml
+[server.limiter]
+enabled = true
+trusted_proxies = ["172.18.0.1/32"] # example: your proxy's address or CIDR
+```
+
+Keep the list narrow, because a trusted peer can claim any client address.
+
+The table form replaces `limiter_window` and `limiter_max` with fixed built-in
+limits. API formats (`json`, `csv`, `rss`) and `/mcp` requests then share 4
+requests per client per hour, which is too few for an MCP session. List the
+addresses of your own API and MCP clients to exempt them:
+
+```toml
+[server.limiter.botdetection.ip_lists]
+pass_ip = ["203.0.113.10/32"] # example client address
+```
+
+If `[mcp] http = true`, also set `mcp.auth_token` and add the public host name
+to `mcp.allowed_hosts`.
+
+## Image versions
+
+Pin an immutable release instead of `latest`. The examples use
+`ghcr.io/rustxng/rustxng:0.95.0`; replace it with the release you deploy. For a
+byte-exact pin use `ghcr.io/rustxng/rustxng@sha256:<digest>`, printed by
+`docker buildx imagetools inspect ghcr.io/rustxng/rustxng:0.95.0`. A release
+candidate is published under its version tag only, for example `:1.0.0-rc.1`,
+and never moves `latest`.
 
 ## Docker Compose
 
 Copy the settings with `search.local_index_path` set to the mounted volume.
-Set `secret_key` and review the enabled engines before starting Compose.
+Set `secret_key` and review the enabled engines before starting Compose. The
+copy holds secrets; `deploy/.gitignore` keeps it and `data/` out of Git. To
+find the proxy address for `trusted_proxies`, run
+`docker network inspect deploy_default` after the first start, read the
+network's gateway, then restart the service.
 
 ```bash
 sed 's|^local_index_path = .*|local_index_path = "/var/lib/rustxng/index-docs"|' \
@@ -48,7 +103,7 @@ docker run -d --name rustxng \
   -v "$PWD/rustxng-data:/var/lib/rustxng" \
   -e SEARXNG_SETTINGS_PATH=/app/settings.toml \
   --memory 512m --cpus 2 \
-  ghcr.io/rustxng/rustxng:latest --bind 0.0.0.0 --port 29483
+  ghcr.io/rustxng/rustxng:0.95.0 --bind 0.0.0.0 --port 29483
 ```
 
 ## systemd
@@ -69,11 +124,18 @@ in-flight requests to drain, and caps memory at 512 MiB.
 
 ## Kubernetes
 
-Set `search.local_index_path` to the mounted PVC when creating the ConfigMap.
+All replicas read one `settings.toml` from the Secret `rustxng-settings`, which
+carries `server.secret_key` and `mcp.auth_token`. Prepare a private copy outside
+Git with `search.local_index_path` pointing at the mounted PVC, edit the
+settings listed above, then create the Secret. `mcp.auth_token` has no
+environment variable, so it must be in this file.
 
 ```bash
-sed 's|^local_index_path = .*|local_index_path = "/var/lib/rustxng/index-docs"|' \
-  settings.toml | kubectl create configmap rustxng-config --from-file=settings.toml=/dev/stdin
+(umask 077; sed 's|^local_index_path = .*|local_index_path = "/var/lib/rustxng/index-docs"|' \
+  settings.toml > "$HOME/rustxng-k8s.toml")
+# edit $HOME/rustxng-k8s.toml
+kubectl create secret generic rustxng-settings \
+  --from-file=settings.toml="$HOME/rustxng-k8s.toml"
 # create a PVC named rustxng-index (writable by uid/gid 10001, see fsGroup in the Deployment)
 kubectl apply -f deploy/kubernetes/deployment.yaml \
   -f deploy/kubernetes/service.yaml \
@@ -87,6 +149,11 @@ The manifests set `runAsNonRoot: true`, `readOnlyRootFilesystem: true`,
 (250m/128Mi → 2 CPU/512Mi). The NetworkPolicy default-denies traffic except
 ingress on 29483 from the ingress namespace, DNS, and outbound 80/443 to
 public addresses (drop the last rule for local-index-only deployments).
+
+The Deployment runs one replica. MCP HTTP sessions live in the memory of the pod
+that created them, so keep `replicas: 1` while `mcp.http = true`, unless your
+ingress holds each client on one pod. A plain `ClusterIP` Service does not.
+Limiter counters are also per pod.
 
 ## Reverse proxy (public access)
 
