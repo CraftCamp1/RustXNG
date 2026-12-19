@@ -110,7 +110,8 @@ return partial results instead of failing. The evidence engine
 (`src/evidence/`) assembles grounded quotes with source offsets, source
 independence clusters, cross-source agreement and conflicts, and citation
 checks of the `[n]` markers — all without an LLM. With an LLM configured,
-`src/deep_research.rs` adds planning and synthesis.
+`src/research/planner.rs` and `src/research/executor.rs` add query planning
+and synthesis.
 
 ## Trust and SSRF boundaries
 
@@ -118,9 +119,10 @@ checks of the `[n]` markers — all without an LLM. With an LLM configured,
   local DNS answers are rejected and connections go to the validated address
   (DNS-rebinding safe). Redirects are re-validated hop by hop.
 - robots.txt and `X-Robots-Tag` are honored on every path that fetches.
-- `/mcp` is off by default; when enabled it requires an allow-listed Host and,
-  on non-loopback binds, a Bearer token. MCP tool outputs carry an
-  untrusted-content notice — fetched web text is data, never instructions.
+- `/mcp` is off by default; when enabled it validates `Host` and `Origin`
+  against `mcp.allowed_hosts` and warns at startup if `mcp.auth_token` is unset
+  on a non-loopback bind. MCP tool outputs carry an untrusted-content notice —
+  fetched web text is data, never instructions.
 - Request bodies are size-limited (64 KiB on the shared router, 4 MiB on
   `/mcp`), and the limiter bounds request rates per client.
 - See [engineering/SSRF-MATRIX.md](engineering/SSRF-MATRIX.md) for the per-path

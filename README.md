@@ -140,7 +140,7 @@ idle_timeout = 600
 rustxng --config my-settings.toml
 ```
 
-The file is layered over the selected profile, so avoid copying the whole shipped settings file or adding unintended engine overrides. `rustxng --check-config` loads the profile and settings, builds the engines and prints `{"profile", "ready", "engines", "local_index", "reasons", "warnings"}` without opening a socket, so a broken configuration fails before the service starts. Use `--check-update` to look for a release and `--update` for a supported binary installation; managed packages and containers update by their own method.
+The file is layered over the selected profile, so avoid copying the whole shipped settings file or adding unintended engine overrides. `rustxng --check-config` loads the profile and settings, builds the engines and prints `{"profile", "ready", "engines", "local_index", "reasons", "degraded", "warnings", "settings_schema_version", "circuit"}` without opening a socket, so a broken configuration fails before the service starts. Use `--check-update` to look for a release and `--update` for a supported binary installation; managed packages and containers update by their own method.
 
 `--check-engines` probes each enabled engine once and prints status (`ok`, `empty`, `blocked`, `broken`, `timeout`, `needs_config`), result count and latency per line, with `--json`, `--query` and `--timeout` available. A blocked provider is a fact about that provider, not about your instance.
 
@@ -154,6 +154,8 @@ Merging many sources into one list raises hit rates, while single-index APIs lik
 
 ## Documentation
 
+- [Documentation index](docs/README.md) · [Production deployment kit](deploy/README.md)
+- [Stability & SemVer policy](docs/STABILITY.md) · [Architecture](docs/ARCHITECTURE.md) · [Operations](docs/OPERATIONS.md) · [CLI](docs/CLI.md) · [Migration](docs/MIGRATION.md) · [Support matrix](docs/SUPPORT.md)
 - [Agent installation and verification](docs/AGENT-SETUP.md)
 - [Provider terms and supported configurations](docs/PROVIDERS.md)
 - [Content API reference](docs/CONTENT-API.md) · [Agent output contract](docs/AGENT-OUTPUT.md)

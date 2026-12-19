@@ -48,7 +48,7 @@
 | 天気 answerer（`src/answerers/weather.rs:142`） | キーワード応答 | `Network::fetch` | 検証付き。エンドポイントは定数 |
 | オートコンプリート（`src/autocomplete.rs:56`） | `/autocompleter` | `Network::fetch` | 検証付き。バックエンドは設定または定数 |
 | 出口ノード確認プラグイン（`src/plugins/tor_check.rs:71`） | キーワード応答 | `Network::fetch` | 検証付き。エンドポイントは定数 |
-| 調査用 LLM（`src/deep_research.rs:60`） | `/research` | 事業者設定の `base_url`。リダイレクト無効（`Policy::none()`）、応答上限 4 MiB | 免除（設定済みエンドポイント）。利用者入力は URL にならない |
+| 調査用 LLM（`src/research/planner.rs`） | `/research` | 事業者設定の `base_url`。リダイレクト無効（`Policy::none()`）、応答上限 4 MiB | 免除（設定済みエンドポイント）。利用者入力は URL にならない |
 | 埋め込み（`src/aggregator.rs`） | 意味検索のランキング | 事業者設定の `embedding_url`。リダイレクト無効（`Policy::none()`）、応答上限 16 MiB | 免除（設定済みエンドポイント） |
 | 文献データベースの補助 HTTP（`src/engines/pubmed.rs`） | オフラインエンジン | 2 回の E-utilities リクエストを `Network::fetch` に通す（経路 1 と同じ検証） | 検証付き。エンドポイントは定数 |
 | キー・バリューキャッシュ（`src/cache.rs:608`）／同エンジン（`src/engines/valkey_server.rs:71`） | キャッシュ読み書き・オフラインエンジン | 事業者設定の `host:port` へ生 TCP。HTTP ではない | 免除（事業者設定）。SSRF の判定対象外 |

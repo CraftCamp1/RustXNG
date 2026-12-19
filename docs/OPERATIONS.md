@@ -25,7 +25,7 @@ and keep `/healthz` + `/readyz` available for probes. Behind a proxy, keep
   secrets.
 - Keep `[mcp] http = false` unless agents must reach `/mcp`; when enabled,
   set `mcp.auth_token` and `mcp.allowed_hosts` (non-loopback bind without a
-  token is refused at startup with a warning).
+  token logs a startup warning and leaves `/mcp` unauthenticated).
 - Keep `server.limiter = true` on public instances; add proxy-level rate
   limiting as a first layer.
 - Run the container/root filesystem read-only with a writable index volume
@@ -71,8 +71,9 @@ rustxng-index stats   --index /var/lib/rustxng/index-docs
 ```
 
 - `backup` copies the last commit plus a manifest (document count, schema
-  version, checksums). `restore` verifies the manifest and refuses a backup
-  whose schema version or document count disagrees with the target.
+  version, checksums). `restore` verifies the staged backup against its own
+  manifest and refuses backups whose files, schema version, or document count
+  fail verification.
 - `migrate` keeps the original index beside the new one as `v<from>-backup`
   and warns that older schemas only stored snippets — re-crawl to restore
   full-text bodies.

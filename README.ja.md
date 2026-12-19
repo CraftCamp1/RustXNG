@@ -75,7 +75,7 @@ curl --fail --get 'http://127.0.0.1:29483/search' \
 | `GET /crawl` | robots.txtと取得間隔を守り、件数を限定した幅優先クロールを行います。 |
 | `GET /map` | サイトのsitemapとシードリンクのURL一覧を返します。 |
 | `GET /extract` | ページからJSON-LD、定義リスト、表のレコードを抽出します。 |
-| `GET /research`, `POST /research` | 複数段階の調査で出典に基づく根拠を集めます。進捗はSSEまたはNDJSONで配信できます。 |
+| `GET /research`、`POST /research` | 複数段階の調査で出典に基づく根拠を集めます。進捗はSSEまたはNDJSONで配信できます。 |
 | `POST /mcp` | MCPのStreamable HTTPトランスポートです。`mcp.http`で有効にします。 |
 | `GET /healthz`、`GET /readyz` | 稼働確認と、検索元が構成されているかの確認。`/readyz`はページを配信できても検索できない構成で503を返します。 |
 | `GET /stats`、`GET /metrics` | 実行時メトリクス。 |
@@ -140,7 +140,7 @@ idle_timeout = 600
 rustxng --config my-settings.toml
 ```
 
-このファイルは選択したプロファイルの上に重ねて適用されるため、同梱の設定をまるごと写したり、意図しない検索元の指定を加えたりしないでください。`rustxng --check-config`はプロファイルと設定を読み込み、エンジンを構築して`{"profile", "ready", "engines", "local_index", "reasons", "warnings"}`を出力し、ソケットを開かずに終了します。壊れた設定は起動前に失敗します。更新の確認には`--check-update`、対応するバイナリの更新には`--update`を使います。パッケージ管理やコンテナで導入した場合は、それぞれの方法で更新してください。
+このファイルは選択したプロファイルの上に重ねて適用されるため、同梱の設定をまるごと写したり、意図しない検索元の指定を加えたりしないでください。`rustxng --check-config`はプロファイルと設定を読み込み、エンジンを構築して`{"profile", "ready", "engines", "local_index", "reasons", "degraded", "warnings", "settings_schema_version", "circuit"}`を出力し、ソケットを開かずに終了します。壊れた設定は起動前に失敗します。更新の確認には`--check-update`、対応するバイナリの更新には`--update`を使います。パッケージ管理やコンテナで導入した場合は、それぞれの方法で更新してください。
 
 `--check-engines`は有効な検索元に1回ずつ問い合わせ、状態（`ok`、`empty`、`blocked`、`broken`、`timeout`、`needs_config`）、件数、応答時間を1行ずつ表示します。`--json`、`--query`、`--timeout`も使えます。検索元がブロックされているのはその検索元の状態であり、インスタンスの不具合ではありません。
 
@@ -154,6 +154,8 @@ rustxng --config my-settings.toml
 
 ## 関連ドキュメント
 
+- [ドキュメント索引](docs/README.md)・[本番配備キット](deploy/README.md)
+- [安定性ポリシー](docs/STABILITY.md)・[アーキテクチャ](docs/ARCHITECTURE.md)・[運用ガイド](docs/OPERATIONS.md)・[CLI リファレンス](docs/CLI.md)・[移行ガイド](docs/MIGRATION.md)・[サポート表](docs/SUPPORT.md)
 - [エージェントへの導入と動作確認](docs/AGENT-SETUP.md)
 - [検索元の利用条件と設定](docs/PROVIDERS.md)
 - [取得APIのリファレンス](docs/CONTENT-API.md)・[エージェント向け出力の仕様](docs/AGENT-OUTPUT.md)

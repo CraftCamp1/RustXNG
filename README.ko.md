@@ -140,7 +140,7 @@ idle_timeout = 600
 rustxng --config my-settings.toml
 ```
 
-이 파일은 선택한 프로필 위에 겹쳐 적용되므로 기본 설정 전체를 복사하거나 의도하지 않은 검색원 지정을 추가하지 마세요. `rustxng --check-config`는 프로필과 설정을 읽고 엔진을 구성한 뒤 `{"profile", "ready", "engines", "local_index", "reasons", "warnings"}`를 출력하고 소켓을 열지 않은 채 종료합니다. 잘못된 설정은 서비스가 시작되기 전에 실패합니다. 업데이트 확인에는 `--check-update`, 지원되는 바이너리 설치의 갱신에는 `--update`를 사용합니다. 패키지 관리자나 컨테이너로 설치했다면 해당 방법으로 갱신하세요.
+이 파일은 선택한 프로필 위에 겹쳐 적용되므로 기본 설정 전체를 복사하거나 의도하지 않은 검색원 지정을 추가하지 마세요. `rustxng --check-config`는 프로필과 설정을 읽고 엔진을 구성한 뒤 `{"profile", "ready", "engines", "local_index", "reasons", "degraded", "warnings", "settings_schema_version", "circuit"}`를 출력하고 소켓을 열지 않은 채 종료합니다. 잘못된 설정은 서비스가 시작되기 전에 실패합니다. 업데이트 확인에는 `--check-update`, 지원되는 바이너리 설치의 갱신에는 `--update`를 사용합니다. 패키지 관리자나 컨테이너로 설치했다면 해당 방법으로 갱신하세요.
 
 `--check-engines`는 활성화된 검색원을 한 번씩 점검해 상태(`ok`, `empty`, `blocked`, `broken`, `timeout`, `needs_config`), 결과 수, 응답 시간을 한 줄씩 출력합니다. `--json`, `--query`, `--timeout`도 사용할 수 있습니다. 검색원이 차단된 것은 그 검색원의 상태이지 인스턴스의 결함이 아닙니다.
 
@@ -154,6 +154,8 @@ rustxng --config my-settings.toml
 
 ## 문서
 
+- [문서 색인](docs/README.md) · [프로덕션 배포 키트](deploy/README.md)
+- [안정성 정책](docs/STABILITY.md) · [아키텍처](docs/ARCHITECTURE.md) · [운영 가이드](docs/OPERATIONS.md) · [CLI 참조](docs/CLI.md) · [마이그레이션](docs/MIGRATION.md) · [지원 매트릭스](docs/SUPPORT.md)
 - [에이전트 설치와 확인](docs/AGENT-SETUP.md)
 - [제공자 약관과 지원 구성](docs/PROVIDERS.md)
 - [수집 API 참조](docs/CONTENT-API.md) · [에이전트 출력 계약](docs/AGENT-OUTPUT.md)

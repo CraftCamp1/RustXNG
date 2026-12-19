@@ -71,8 +71,8 @@ cargo test --lib -- resp_lengths_are_bounded \
 ### 修正後も同じ入力で落ちないことの確認（任意）
 
 ```sh
-printf '$999999999999\r\n' > /tmp/oom/seed
-./fuzz/target/debug/resp_reply -runs=1 /tmp/oom   # 落ちずに終わる
+printf '$999999999999\r\n' > ./oom-repro/seed
+./fuzz/target/debug/resp_reply -runs=1 ./oom-repro   # 落ちずに終わる
 ```
 
 fuzz 側のバイナリはパッチ適用前の seed をそのまま再実行できるので、回帰の確認に使える。

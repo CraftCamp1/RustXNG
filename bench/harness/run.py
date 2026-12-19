@@ -67,9 +67,7 @@ SCENARIOS = {
 LANGS = ("en", "ja", "ko")
 
 
-# --------------------------------------------------------------------------
 # Metric primitives
-# --------------------------------------------------------------------------
 
 def percentile_nearest_rank(values: list[float], pct: float) -> float:
     """Nearest-rank percentile: the ceil(p/100 * n)-th smallest value."""
@@ -217,9 +215,7 @@ def check_floors(metrics: dict, floors: dict) -> list[str]:
     return failures
 
 
-# --------------------------------------------------------------------------
 # Fixtures
-# --------------------------------------------------------------------------
 
 FIXTURE_FILES = ("citation_cases.json", "dedup_pairs.jsonl",
                  "extraction_gold.json", "multilingual_queries.json")
@@ -264,9 +260,7 @@ def load_dedup_pairs() -> list[dict]:
             if line.strip()]
 
 
-# --------------------------------------------------------------------------
 # Replay server (deterministic loopback content)
-# --------------------------------------------------------------------------
 
 def render_page(title: str, body: str) -> bytes:
     paragraphs = "".join(f"<p>{paragraph.strip()}.</p>"
@@ -330,9 +324,7 @@ class ReplayServer:
         self.server.server_close()
 
 
-# --------------------------------------------------------------------------
 # rustxng server under test
-# --------------------------------------------------------------------------
 
 def free_port() -> int:
     with socket.socket() as sock:
@@ -414,9 +406,7 @@ def get_json(url: str, timeout: float = 10.0) -> tuple[str, float, str | None]:
     return payload, millis, None
 
 
-# --------------------------------------------------------------------------
 # Index building and probes
-# --------------------------------------------------------------------------
 
 def build_index(index_bin: Path, index_dir: Path, docs: list[dict]) -> None:
     for doc in docs:
@@ -617,9 +607,7 @@ def citation_probes(replay_base: str, example: Path | None,
     return citation_accuracy(results, conflicts), None
 
 
-# --------------------------------------------------------------------------
 # Load runner
-# --------------------------------------------------------------------------
 
 def latency_probe(server_base: str, queries: list[dict], rounds: int) -> tuple[dict, list[str]]:
     samples: list[float] = []
@@ -712,9 +700,7 @@ def read_proc_metrics(pid: int) -> tuple[dict, dict | None]:
         return {}, None
 
 
-# --------------------------------------------------------------------------
 # Token counting
-# --------------------------------------------------------------------------
 
 def token_metrics(example: Path | None, search_payloads: list[str],
                   replay: str, files: list[str]) -> tuple[dict, str | None]:
@@ -738,9 +724,7 @@ def token_metrics(example: Path | None, search_payloads: list[str],
         "no successful /search responses" if not search_payloads else None)
 
 
-# --------------------------------------------------------------------------
 # Reporting
-# --------------------------------------------------------------------------
 
 def markdown_report(scenario: str, metrics: dict) -> str:
     """The ROADMAP 8.2 evaluation table from one run."""
@@ -806,9 +790,7 @@ def markdown_report(scenario: str, metrics: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-# --------------------------------------------------------------------------
 # Main
-# --------------------------------------------------------------------------
 
 def git_sha() -> str:
     try:

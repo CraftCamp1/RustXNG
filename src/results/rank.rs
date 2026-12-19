@@ -883,7 +883,7 @@ pub(crate) fn order_results(results: &mut Vec<SearchResult>) {
         }
     }
 
-    // `grouped` は 0..results.len() の順列なので、各実体は一度だけ動く。
+    // `grouped` is a permutation of `0..results.len()`, so each entry moves once.
     let mut slots: Vec<Option<SearchResult>> =
         std::mem::take(results).into_iter().map(Some).collect();
     *results = grouped
