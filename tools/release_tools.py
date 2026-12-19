@@ -11,7 +11,10 @@ import subprocess
 import tomllib
 from pathlib import Path
 
-TAG = re.compile(r'v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-rc\.([1-9]\d*))?\Z')
+TAG = re.compile(
+    r'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-rc\.([1-9][0-9]*))?\Z',
+    re.ASCII,
+)
 
 
 def version(tag: str) -> str:

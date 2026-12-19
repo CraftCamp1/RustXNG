@@ -132,6 +132,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: mysql-integration
+      - name: Install PDF extractor
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y poppler-utils poppler-data
       - name: Build and test with database engines
         run: cargo test --locked --all-targets --features db-engines
       - run: cargo test --locked --features db-engines --test mysql -- --ignored

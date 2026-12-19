@@ -2704,24 +2704,61 @@ fn crawl_plan(options: &Options, client: reqwest::blocking::Client) -> Result<()
         due,
         if options.due { "" } else { " (forced run)" }
     );
-    let global_scope_sites: Vec<Vec<usize>> = options
-        .scope
+    // Effective prune scope mode per site: per-site `scope` overrides CLI `--scope`;
+    // when CLI `--scope` is given and none match a site, pruning is disabled for that site.
+    let site_explicit_scopes: Vec<Option<Vec<String>>> = plan
+        .sites()
         .iter()
-        .map(|scope| {
-            plan.sites()
-                .iter()
-                .enumerate()
-                .filter(|(_, site)| {
-                    scope_matches_site(
-                        scope,
-                        site,
-                        site.within_seed_path.unwrap_or(options.within_seed_path),
-                    )
-                })
-                .map(|(index, _)| index)
-                .collect()
+        .map(|site| {
+            let within = site.within_seed_path.unwrap_or(options.within_seed_path);
+            if !site.scope.is_empty() {
+                let mut scopes = site.scope.clone();
+                scopes.sort();
+                scopes.dedup();
+                Some(scopes)
+            } else if !options.scope.is_empty() {
+                let mut scopes: Vec<String> = options
+                    .scope
+                    .iter()
+                    .filter(|scope| scope_matches_site(scope, site, within))
+                    .cloned()
+                    .collect();
+                scopes.sort();
+                scopes.dedup();
+                Some(scopes)
+            } else {
+                None
+            }
         })
         .collect();
+    let mut explicit_scope_sites: std::collections::BTreeMap<String, Vec<usize>> =
+        std::collections::BTreeMap::new();
+    if options.prune_missing {
+        for scopes in site_explicit_scopes.iter().flatten() {
+            for scope in scopes {
+                explicit_scope_sites
+                    .entry(scope.clone())
+                    .or_insert_with(|| {
+                        plan.sites()
+                            .iter()
+                            .enumerate()
+                            .filter(|(index, other)| {
+                                let matches_seed = scope_matches_site(
+                                    scope,
+                                    other,
+                                    other.within_seed_path.unwrap_or(options.within_seed_path),
+                                );
+                                let declared = site_explicit_scopes[*index]
+                                    .as_ref()
+                                    .is_some_and(|declared| declared.contains(scope));
+                                matches_seed || declared
+                            })
+                            .map(|(index, _)| index)
+                            .collect()
+                    });
+            }
+        }
+    }
     let mut implicit_host_groups: Vec<(Vec<usize>, Vec<String>)> = Vec::new();
     let mut implicit_deferred_sites: HashSet<usize> = HashSet::new();
     if options.prune_missing {
@@ -2748,12 +2785,7 @@ fn crawl_plan(options: &Options, client: reqwest::blocking::Client) -> Result<()
             for &idx in &site_indices {
                 let site = &plan.sites()[idx];
                 let within = site.within_seed_path.unwrap_or(options.within_seed_path);
-                let has_explicit = !site.scope.is_empty()
-                    || options
-                        .scope
-                        .iter()
-                        .any(|scope| scope_matches_site(scope, site, within));
-                if !has_explicit && !within {
+                if site_explicit_scopes[idx].is_none() && !within {
                     implicit_deferred_sites.insert(idx);
                     host_wide_seeds.extend(site.seeds.iter().cloned());
                 }
@@ -2789,40 +2821,36 @@ fn crawl_plan(options: &Options, client: reqwest::blocking::Client) -> Result<()
         site_options.use_sitemaps = site.sitemaps.unwrap_or(options.use_sitemaps);
         site_options.max_pages = site.max_pages.unwrap_or(options.max_pages);
         site_options.within_seed_path = site.within_seed_path.unwrap_or(options.within_seed_path);
-        // Shared global scopes are pruned once below from the combined
-        // visited set; uncontested ones still belong to their matching site.
+        // Contested explicit scopes (CLI or per-site) prune once below from combined
+        // discovery; non-matching global scopes disable pruning rather than widening it.
         if options.prune_missing {
-            let within = site_options.within_seed_path;
-            let mut scopes: Vec<String> = options
-                .scope
-                .iter()
-                .enumerate()
-                .filter(|(scope_index, scope)| {
-                    global_scope_sites[*scope_index].len() == 1
-                        && scope_matches_site(scope, site, within)
-                })
-                .map(|(_, scope)| scope.clone())
-                .collect();
-            scopes.extend(site.scope.iter().cloned());
-            scopes.sort();
-            scopes.dedup();
-            site_options.scope = scopes;
-            site_options.deferred_scope = options
-                .scope
-                .iter()
-                .zip(&global_scope_sites)
-                .filter(|(_, sites)| sites.len() > 1 && sites.contains(&site_index))
-                .map(|(scope, _)| scope.clone())
-                .collect();
-            if site_options.scope.is_empty()
-                && site_options.deferred_scope.is_empty()
-                && implicit_deferred_sites.contains(&site_index)
-            {
-                // Defer implicit host-wide pruning when sibling sites share this host.
-                site_options.deferred_scope = site.seeds.clone();
+            site_options.scope.clear();
+            site_options.deferred_scope.clear();
+            match &site_explicit_scopes[site_index] {
+                Some(scopes) if scopes.is_empty() => {
+                    site_options.prune_missing = false;
+                }
+                Some(scopes) => {
+                    for scope in scopes {
+                        if explicit_scope_sites
+                            .get(scope)
+                            .is_some_and(|sites| sites.len() > 1)
+                        {
+                            site_options.deferred_scope.push(scope.clone());
+                        } else {
+                            site_options.scope.push(scope.clone());
+                        }
+                    }
+                }
+                None => {
+                    if implicit_deferred_sites.contains(&site_index) {
+                        site_options.deferred_scope = site.seeds.clone();
+                    }
+                }
             }
         } else {
             site_options.scope.clear();
+            site_options.deferred_scope.clear();
         }
         println!(
             "site {}: crawling {} seed(s), interval {}s",
@@ -2908,7 +2936,7 @@ fn crawl_plan(options: &Options, client: reqwest::blocking::Client) -> Result<()
         }
     }
     if options.prune_missing && !interrupt_requested() {
-        prune_contested_plan_scopes(options, &global_scope_sites, &implicit_host_groups, &runs)?;
+        prune_contested_plan_scopes(options, &explicit_scope_sites, &implicit_host_groups, &runs)?;
     }
     if !options.dry_run && !interrupt_requested() {
         schedule.save(&options.index)?;
@@ -2925,11 +2953,11 @@ fn crawl_plan(options: &Options, client: reqwest::blocking::Client) -> Result<()
     }
 }
 
-/// Prune shared global scopes and overlapping implicit host scopes only after
+/// Prune shared explicit scopes and overlapping implicit host scopes only after
 /// every overlapping site completed discovery.
 fn prune_contested_plan_scopes(
     options: &Options,
-    scope_sites: &[Vec<usize>],
+    explicit_scope_sites: &std::collections::BTreeMap<String, Vec<usize>>,
     implicit_host_groups: &[(Vec<usize>, Vec<String>)],
     runs: &[PlannedRun],
 ) -> Result<(), String> {
@@ -2956,7 +2984,7 @@ fn prune_contested_plan_scopes(
             }
             Ok(true)
         };
-    for (scope, matching) in options.scope.iter().zip(scope_sites) {
+    for (scope, matching) in explicit_scope_sites {
         if matching.len() < 2 {
             continue;
         }
@@ -5799,6 +5827,9 @@ interval = "24h"
         options.prune_missing = true;
         options.scope = vec![server_a.url("/").to_string()];
 
+        let untouched_b = server_b.url("/existing-outside-scope").to_string();
+        add_documents(&options.index, &[untouched_b.as_str()]);
+
         crawl_plan(&options, client).unwrap();
         let index = LocalIndex::open(&options.index).unwrap();
         assert!(
@@ -5806,6 +5837,56 @@ interval = "24h"
             "site B must not prune site A through an inherited global scope"
         );
         assert!(index.has_url(server_b.url("/").as_str()));
+        assert!(
+            index.has_url(&untouched_b),
+            "site B must not fall back to host-wide pruning when CLI --scope targets only site A"
+        );
+    }
+
+    #[test]
+    fn overlapping_per_site_scopes_defer_to_combined_discovery() {
+        let b_works = Arc::new(AtomicBool::new(false));
+        let works = Arc::clone(&b_works);
+        let server = TestServer::new(move |_, path, _| match path {
+            "/robots.txt" => reply(200, "", ""),
+            "/a" => html_with_etag("<title>A</title><p>avalue</p>"),
+            "/b" if works.load(Ordering::SeqCst) => html_with_etag("<title>B</title><p>bvalue</p>"),
+            "/b" => reply(500, "", "unavailable"),
+            _ => panic!("unexpected request: {path}"),
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let [a, b, gone] = ["/a", "/b", "/gone"].map(|path| server.url(path).to_string());
+        let shared_scope = server.url("/").to_string();
+        let plan = write_plan(
+            &directory,
+            &format!(
+                "[[site]]\nname = \"a\"\nseeds = [\"{a}\"]\ninterval = \"24h\"\nscope = [\"{shared_scope}\"]\n[[site]]\nname = \"b\"\nseeds = [\"{b}\"]\ninterval = \"24h\"\nscope = [\"{shared_scope}\"]\n"
+            ),
+        );
+        let mut options = plan_options(&directory, &plan);
+        options.prune_missing = true;
+        options.max_retries = 0;
+        options.max_depth = 0;
+        add_documents(&options.index, &[b.as_str(), gone.as_str()]);
+
+        assert!(crawl_plan(&options, server.client()).is_err());
+        let index = LocalIndex::open(&options.index).unwrap();
+        assert!(index.has_url(&a));
+        assert!(
+            index.has_url(&b),
+            "site A's per-site scope must defer while sibling site B failed"
+        );
+        assert!(index.has_url(&gone));
+
+        b_works.store(true, Ordering::SeqCst);
+        crawl_plan(&options, server.client()).unwrap();
+        let index = LocalIndex::open(&options.index).unwrap();
+        assert!(index.has_url(&a));
+        assert!(index.has_url(&b));
+        assert!(
+            !index.has_url(&gone),
+            "combined discovery across both sites must prune the missing document"
+        );
     }
     #[test]
     fn a_shared_global_prune_scope_uses_the_combined_plan_discovery() {

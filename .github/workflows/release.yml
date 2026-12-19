@@ -253,8 +253,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if gh release view "$RELEASE_TAG" --json isDraft,assets > "$RUNNER_TEMP/release.json" 2>/dev/null &&
-             jq -e '.isDraft == false and (.assets | length > 0)' "$RUNNER_TEMP/release.json" > /dev/null; then
+          expected_pre=$(python3 tools/release_tools.py is-prerelease --tag "$RELEASE_TAG")
+          if gh release view "$RELEASE_TAG" --json isDraft,isPrerelease,assets > "$RUNNER_TEMP/release.json" 2>/dev/null &&
+             jq -e --argjson pre "$expected_pre" '.isDraft == false and .isPrerelease == $pre and (.assets | length > 0)' "$RUNNER_TEMP/release.json" > /dev/null; then
             gh release download "$RELEASE_TAG" --dir dist
             test "$(find dist -maxdepth 1 -type f -printf . | wc -c)" = "$(jq '.assets | length' "$RUNNER_TEMP/release.json")"
             echo 'published=true' >> "$GITHUB_OUTPUT"
@@ -291,11 +292,13 @@ jobs:
         if: steps.existing.outputs.published != 'true'
         run: |
           set -euo pipefail
-          cd dist
-          find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\0' |
-            LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS.tmp
-          mv SHA256SUMS.tmp SHA256SUMS
-          cat SHA256SUMS
+          (
+            cd dist
+            find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\0' |
+              LC_ALL=C sort -z | xargs -0 sha256sum
+          ) > "$RUNNER_TEMP/SHA256SUMS.tmp"
+          mv "$RUNNER_TEMP/SHA256SUMS.tmp" dist/SHA256SUMS
+          cat dist/SHA256SUMS
       - id: stage
         if: ${{ !inputs.dry_run }}
         env:
@@ -373,6 +376,9 @@ jobs:
   publish:
     needs: [plan, stage, container]
     if: ${{ always() && !inputs.dry_run && needs.stage.result == 'success' && (needs.container.result == 'success' || needs.stage.outputs.published == 'true') }}
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

@@ -29,7 +29,18 @@ class ReleasePolicyTests(unittest.TestCase):
         self.assertEqual(version('v0.27.0'), '0.27.0')
         self.assertEqual(version('v1.0.0-rc.1'), '1.0.0-rc.1')
         self.assertEqual(version('v1.0.0-rc.12'), '1.0.0-rc.12')
-        for tag in ['v01.2.3', 'v1.2', 'v1.2.3/../x', 'main', 'v1.2.3-rc.0', 'v1.2.3-rc', 'v1.2.3-beta.1', 'v1.2.3-rc.01']:
+        for tag in [
+            'v01.2.3',
+            'v1.2',
+            'v1.2.3/../x',
+            'main',
+            'v1.2.3-rc.0',
+            'v1.2.3-rc',
+            'v1.2.3-beta.1',
+            'v1.2.3-rc.01',
+            'v1.0.0-rc.1０',
+            'v１.0.0',
+        ]:
             with self.assertRaises(ValueError):
                 version(tag)
 
