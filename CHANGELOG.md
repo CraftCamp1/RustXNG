@@ -3,6 +3,12 @@
 
 このファイルの形式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に従います。バージョニング方針は本文末尾の「セマンティックバージョニング」を参照してください。
 
+## [1.0.0-rc.3] - 2026-12-19
+
+### Release Pipeline
+
+* **Container SBOM attestation:** Keep top-level CycloneDX `components` when merging amd64 and arm64 Syft SBOMs in `.github/workflows/docker.yml` so `actions/attest-sbom` recognizes and attests the multi-arch image SBOM.
+
 ## [1.0.0-rc.2] - 2026-12-19
 
 ### Release Pipeline

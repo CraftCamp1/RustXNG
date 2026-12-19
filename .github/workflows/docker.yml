@@ -177,10 +177,9 @@ jobs:
             . as $platforms |
             $platforms[0] | del(.serialNumber) |
             .metadata.component = {
-              type: "container", name: $image, version: $digest, "bom-ref": $digest,
-              components: ($platforms | map(.metadata.component + {components: (.components // [])}))
+              type: "container", name: $image, version: $digest, "bom-ref": $digest
             } |
-            del(.components) |
+            .components = ($platforms | map(.metadata.component + {components: (.components // [])})) |
             .dependencies = (
               [{ref: $digest, dependsOn: ($platforms | map(.metadata.component."bom-ref"))}] +
               ($platforms | map(.dependencies // []) | add)
