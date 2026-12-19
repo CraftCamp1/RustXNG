@@ -3,7 +3,7 @@
 //! Upstream configuration equivalents are `cache.ttl` (default 300 s) and
 //! `cache.max_bytes` (default 8 MB); the cache is a bounded LRU with a TTL.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -11,16 +11,35 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 /// Cached response payload (a clone of the parts engines look at).
+///
+/// Headers are shared: a hit clones the `Arc`, not every header pair.
 #[derive(Debug, Clone)]
 pub struct CachedResponse {
     pub status: u16,
     pub final_url: String,
-    pub headers: std::collections::BTreeMap<String, String>,
-    pub body: std::sync::Arc<Vec<u8>>,
+    pub headers: Arc<BTreeMap<String, String>>,
+    pub body: Arc<Vec<u8>>,
     /// `ETag` validator from the origin, kept for conditional revalidation.
     pub etag: Option<String>,
     /// `Last-Modified` validator from the origin, kept for revalidation.
     pub last_modified: Option<String>,
+}
+
+impl CachedResponse {
+    /// Heap bytes this entry keeps alive, spare capacity included.
+    fn cache_bytes(&self) -> usize {
+        self.body.capacity()
+            + self.final_url.capacity()
+            + self.etag.as_ref().map_or(0, String::capacity)
+            + self.last_modified.as_ref().map_or(0, String::capacity)
+            + self
+                .headers
+                .iter()
+                .map(|(name, value)| {
+                    name.capacity() + value.capacity() + std::mem::size_of::<(String, String)>()
+                })
+                .sum::<usize>()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -32,6 +51,8 @@ pub struct CacheStats {
     pub error: u64,
 }
 
+type CacheKey = Arc<str>;
+
 struct Entry {
     stored: Instant,
     response: CachedResponse,
@@ -40,8 +61,10 @@ struct Entry {
 
 #[derive(Default)]
 struct Inner {
-    entries: HashMap<String, Entry>,
-    order: VecDeque<String>,
+    entries: HashMap<CacheKey, Entry>,
+    /// Eviction order, least recently used first; keys are shared with the
+    /// map so a lookup promotes in place.
+    order: VecDeque<CacheKey>,
     bytes: usize,
 }
 
@@ -84,16 +107,31 @@ impl ResponseCache {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// Move one key to the back of the eviction queue: a used entry is the
+    /// least likely candidate to evict.
+    fn promote_locked(inner: &mut Inner, key: &CacheKey) {
+        inner
+            .order
+            .retain(|candidate| candidate.as_ref() != key.as_ref());
+        inner.order.push_back(Arc::clone(key));
+    }
+
     /// Return a fresh entry. An expired entry counts as a miss but stays
     /// stored so `get_with_stale` can revalidate it with the origin.
     pub fn get(&self, key: &str) -> Option<CachedResponse> {
-        let inner = self.lock();
-        match inner.entries.get(key) {
-            Some(entry) if entry.stored.elapsed() <= self.ttl => {
+        let mut inner = self.lock();
+        let hit = inner
+            .entries
+            .get_key_value(key)
+            .filter(|(_, entry)| entry.stored.elapsed() <= self.ttl)
+            .map(|(key, entry)| (Arc::clone(key), entry.response.clone()));
+        match hit {
+            Some((key, response)) => {
+                Self::promote_locked(&mut inner, &key);
                 self.hit.fetch_add(1, Ordering::Relaxed);
-                Some(entry.response.clone())
+                Some(response)
             }
-            _ => {
+            None => {
                 self.miss.fetch_add(1, Ordering::Relaxed);
                 None
             }
@@ -104,8 +142,18 @@ impl ResponseCache {
     /// revalidation. Counters stay untouched; callers decide how a stale
     /// lookup is counted.
     pub fn get_with_stale(&self, key: &str) -> Option<CachedResponse> {
-        let inner = self.lock();
-        inner.entries.get(key).map(|entry| entry.response.clone())
+        let mut inner = self.lock();
+        let hit = inner
+            .entries
+            .get_key_value(key)
+            .map(|(key, entry)| (Arc::clone(key), entry.response.clone()));
+        match hit {
+            Some((key, response)) => {
+                Self::promote_locked(&mut inner, &key);
+                Some(response)
+            }
+            None => None,
+        }
     }
 
     /// Extend the TTL of an existing entry after a 304 revalidation.
@@ -122,32 +170,34 @@ impl ResponseCache {
     }
 
     pub fn set(&self, key: &str, response: CachedResponse) {
-        let size = response.body.len() + key.len() + 128;
+        let size = response.cache_bytes()
+            + key.len()
+            + std::mem::size_of::<Entry>()
+            + 3 * std::mem::size_of::<CacheKey>();
         if size > self.max_bytes {
             self.error.fetch_add(1, Ordering::Relaxed);
             return;
         }
         let mut inner = self.lock();
-        self.remove_locked(&mut inner, key);
+        Self::remove_locked(&mut inner, key);
+        let key: CacheKey = Arc::from(key);
         inner.bytes += size;
         inner.entries.insert(
-            key.to_string(),
+            Arc::clone(&key),
             Entry {
                 stored: Instant::now(),
                 response,
                 size,
             },
         );
-        inner.order.push_back(key.to_string());
+        inner.order.push_back(key);
         self.evict_locked(&mut inner);
     }
 
-    fn remove_locked(&self, inner: &mut Inner, key: &str) {
+    fn remove_locked(inner: &mut Inner, key: &str) {
         if let Some(entry) = inner.entries.remove(key) {
             inner.bytes = inner.bytes.saturating_sub(entry.size);
-            if let Some(position) = inner.order.iter().position(|candidate| candidate == key) {
-                inner.order.remove(position);
-            }
+            inner.order.retain(|candidate| candidate.as_ref() != key);
         }
     }
 
@@ -156,7 +206,7 @@ impl ResponseCache {
             let Some(key) = inner.order.pop_front() else {
                 break;
             };
-            if let Some(entry) = inner.entries.remove(&key) {
+            if let Some(entry) = inner.entries.remove(key.as_ref()) {
                 inner.bytes = inner.bytes.saturating_sub(entry.size);
             }
         }
@@ -190,7 +240,7 @@ mod tests {
         CachedResponse {
             status: 200,
             final_url: "https://example.com/".into(),
-            headers: Default::default(),
+            headers: Arc::new(BTreeMap::new()),
             body: std::sync::Arc::new(body.as_bytes().to_vec()),
             etag: None,
             last_modified: None,
@@ -223,11 +273,24 @@ mod tests {
 
     #[test]
     fn the_cache_stays_within_its_size_budget() {
-        let cache = ResponseCache::new(Duration::from_secs(60), 200);
+        let cache = ResponseCache::new(Duration::from_secs(60), 1024);
         for index in 0..50 {
             cache.set(&format!("key-{index}"), response(&"x".repeat(64)));
         }
-        assert!(cache.stats().bytes <= 200);
+        assert!(cache.stats().bytes <= 1024);
+    }
+
+    #[test]
+    fn hits_promote_the_entry_to_the_back_of_the_eviction_queue() {
+        let cache = ResponseCache::new(Duration::from_secs(60), 1024);
+        for key in ["a", "b", "c", "d"] {
+            cache.set(key, response(&"x".repeat(64)));
+        }
+        // Touch "a": with a real LRU the next eviction drops "b", not "a".
+        assert!(cache.get("a").is_some());
+        cache.set("e", response(&"x".repeat(64)));
+        assert!(cache.get("a").is_some(), "the used entry must survive");
+        assert!(cache.get("b").is_none(), "the unused entry must go first");
     }
 
     #[test]
@@ -379,7 +442,6 @@ pub struct ValkeyCache {
     hit: AtomicU64,
     miss: AtomicU64,
     error: AtomicU64,
-    entries: AtomicU64,
 }
 
 impl ValkeyCache {
@@ -391,7 +453,6 @@ impl ValkeyCache {
             hit: AtomicU64::new(0),
             miss: AtomicU64::new(0),
             error: AtomicU64::new(0),
-            entries: AtomicU64::new(0),
         }
     }
 
@@ -453,13 +514,12 @@ impl ValkeyCache {
         };
         let ttl = self.ttl.as_secs().max(1).to_string();
         let key = Self::namespaced(key);
-        match self.command(&["SET", &key, &payload, "EX", &ttl]).await {
-            Ok(_) => {
-                self.entries.fetch_add(1, Ordering::Relaxed);
-            }
-            Err(_) => {
-                self.error.fetch_add(1, Ordering::Relaxed);
-            }
+        if self
+            .command(&["SET", &key, &payload, "EX", &ttl])
+            .await
+            .is_err()
+        {
+            self.error.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -534,7 +594,10 @@ impl ValkeyCache {
         CacheStats {
             hit: self.hit.load(Ordering::Relaxed),
             miss: self.miss.load(Ordering::Relaxed),
-            entries: self.entries.load(Ordering::Relaxed) as usize,
+            // The namespace lives on a shared server whose entries expire and
+            // are overwritten server side, so a client-side live count can only
+            // drift; only the memory backend reports `entries` and `bytes`.
+            entries: 0,
             bytes: 0,
             error: self.error.load(Ordering::Relaxed),
         }
@@ -547,7 +610,7 @@ fn encode_response(response: &CachedResponse) -> Option<String> {
     let document = serde_json::json!({
         "status": response.status,
         "final_url": response.final_url,
-        "headers": response.headers,
+        "headers": response.headers.as_ref(),
         "body": base64::engine::general_purpose::STANDARD.encode(response.body.as_slice()),
         // Optional validators. Older payloads omit both keys and older
         // decoders ignore them, so the format stays compatible in both
@@ -575,7 +638,7 @@ fn decode_response(payload: &str) -> Option<CachedResponse> {
                 .filter_map(|(key, value)| {
                     value.as_str().map(|value| (key.clone(), value.to_string()))
                 })
-                .collect()
+                .collect::<BTreeMap<String, String>>()
         })
         .unwrap_or_default();
     Some(CachedResponse {
@@ -585,7 +648,7 @@ fn decode_response(payload: &str) -> Option<CachedResponse> {
             .and_then(|value| value.as_str())
             .unwrap_or_default()
             .to_string(),
-        headers,
+        headers: Arc::new(headers),
         body: std::sync::Arc::new(body),
         etag: document
             .get("etag")
@@ -1059,9 +1122,11 @@ mod valkey_tests {
         let response = CachedResponse {
             status: 200,
             final_url: "https://example.test/".into(),
-            headers: [("content-type".to_string(), "text/html".to_string())]
-                .into_iter()
-                .collect(),
+            headers: Arc::new(
+                [("content-type".to_string(), "text/html".to_string())]
+                    .into_iter()
+                    .collect(),
+            ),
             body: std::sync::Arc::new(b"hello".to_vec()),
             etag: Some("\"v1\"".into()),
             last_modified: Some("Thu, 01 Jan 2026 00:00:00 GMT".into()),

@@ -152,11 +152,6 @@ pub struct SearchResult {
     /// Components of `score`, only when the request asked for an explanation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub score_breakdown: Option<ScoreBreakdown>,
-    /// Whether the result belongs to the group of the previous one (UI only).
-    #[serde(skip)]
-    pub open_group: bool,
-    #[serde(skip)]
-    pub close_group: bool,
 }
 
 fn is_medium(priority: &Priority) -> bool {
@@ -315,6 +310,8 @@ pub struct ResultContainer {
     source_ranks: Vec<Vec<SourceRank>>,
     dedup: DedupPolicy,
     explain: bool,
+    include_domains: Vec<String>,
+    exclude_domains: Vec<String>,
     pub infoboxes: Vec<Infobox>,
     pub suggestions: BTreeSet<String>,
     pub answers: Vec<String>,
@@ -325,7 +322,6 @@ pub struct ResultContainer {
     pub paging: bool,
     pub redirect_url: Option<String>,
     closed: bool,
-    ordered: Vec<SearchResult>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -545,6 +541,14 @@ impl ResultContainer {
         self.dedup = policy;
     }
 
+    /// Set the domain filter applied when the container closes. Filtering
+    /// there precedes duplicate consolidation, so an excluded copy can
+    /// never absorb and erase an eligible one.
+    pub fn set_domain_filter(&mut self, include: &[String], exclude: &[String]) {
+        self.include_domains = include.to_vec();
+        self.exclude_domains = exclude.to_vec();
+    }
+
     /// Keeps each result's [ScoreBreakdown] when the container closes.
     pub fn set_explain(&mut self, explain: bool) {
         self.explain = explain;
@@ -654,6 +658,16 @@ impl ResultContainer {
         // version, a trailing-slash variant) can only be recognised from its
         // title and body. A wrong merge destroys evidence, so only a nearly
         // identical body qualifies.
+        //
+        // Domain filtering runs first: consolidation merges across domains,
+        // and an excluded higher-scoring copy would otherwise absorb and
+        // erase an eligible copy of the same page.
+        filter_results(
+            &mut self.main,
+            &self.include_domains,
+            &self.exclude_domains,
+            None,
+        );
         if self.dedup.near_duplicates {
             merge_near_duplicates(&mut self.main);
         }
@@ -669,16 +683,47 @@ impl ResultContainer {
             result.source_family = Some(source_family(&result.engines).to_string());
         }
 
-        self.ordered = order_results(&self.main);
+        order_results(&mut self.main);
     }
 
     /// Results sorted the way the UI shows them (upstream
-    /// `get_ordered_results`).
+    /// `get_ordered_results`). After a close this is the merged, grouped
+    /// order; before it, the collection order.
     pub fn ordered(&self) -> &[SearchResult] {
-        &self.ordered
+        &self.main
     }
 
-    /// Results without deduplication-group ordering, in score order.
+    /// The ordered results, moved out of the container instead of cloned.
+    pub fn into_ordered(mut self) -> Vec<SearchResult> {
+        if !self.closed {
+            order_results(&mut self.main);
+        }
+        self.main
+    }
+
+    /// Everything a finished search reports, moved out of the container
+    /// instead of cloned.
+    pub fn into_parts(mut self) -> ResultParts {
+        if !self.closed {
+            order_results(&mut self.main);
+        }
+        let number_of_results = self.number_of_results();
+        ResultParts {
+            results: std::mem::take(&mut self.main),
+            number_of_results,
+            paging: self.paging,
+            infoboxes: std::mem::take(&mut self.infoboxes),
+            suggestions: std::mem::take(&mut self.suggestions).into_iter().collect(),
+            answers: std::mem::take(&mut self.answers),
+            corrections: std::mem::take(&mut self.corrections).into_iter().collect(),
+            engine_data: std::mem::take(&mut self.engine_data),
+            unresponsive_engines: std::mem::take(&mut self.unresponsive_engines),
+            timings: std::mem::take(&mut self.timings),
+        }
+    }
+
+    /// The collected results in merge order; after a close the same grouped
+    /// order as [`Self::ordered`].
     pub fn main_results(&self) -> &[SearchResult] {
         &self.main
     }
@@ -707,6 +752,22 @@ impl ResultContainer {
             load,
         });
     }
+}
+
+/// A finished container's report parts, moved out by
+/// [`ResultContainer::into_parts`].
+#[derive(Debug, Default)]
+pub struct ResultParts {
+    pub results: Vec<SearchResult>,
+    pub number_of_results: u64,
+    pub paging: bool,
+    pub infoboxes: Vec<Infobox>,
+    pub suggestions: Vec<String>,
+    pub answers: Vec<String>,
+    pub corrections: Vec<String>,
+    pub engine_data: BTreeMap<String, BTreeMap<String, String>>,
+    pub unresponsive_engines: Vec<UnresponsiveEngine>,
+    pub timings: Vec<Timing>,
 }
 
 /// Whether an engine name is one of this instance's own indexes.

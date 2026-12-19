@@ -824,9 +824,10 @@ pub(crate) fn diversify_for_query(
     diversify_by_host(results, max_per_host, canonical_host_for_query(query))
 }
 
-pub(crate) fn order_results(results: &[SearchResult]) -> Vec<SearchResult> {
-    let mut sorted: Vec<SearchResult> = results.to_vec();
-    sorted.sort_by(|a, b| {
+/// Sorts by score and groups same-category results the way the UI shows
+/// them, in place: `results` is reordered, never reallocated or cloned.
+pub(crate) fn order_results(results: &mut Vec<SearchResult>) {
+    results.sort_by(|a, b| {
         b.score
             .partial_cmp(&a.score)
             .unwrap_or(std::cmp::Ordering::Equal)
@@ -839,10 +840,10 @@ pub(crate) fn order_results(results: &[SearchResult]) -> Vec<SearchResult> {
     // memmove を伴い、SearchResult を直接動かすとエンジンが返す件数の2乗に
     // 比例するメモリ帯域を使う。usize の並べ替えなら同じ回数でも定数分の
     // 1/30 ほどで済み、最後に一度だけ実体を並べ替えられる。
-    let mut grouped: Vec<usize> = Vec::with_capacity(sorted.len());
+    let mut grouped: Vec<usize> = Vec::with_capacity(results.len());
     let mut positions: HashMap<String, GroupState> = HashMap::new();
 
-    for (sequence, result) in sorted.iter().enumerate() {
+    for (sequence, result) in results.iter().enumerate() {
         let category = format!(
             "{}:{}:{}",
             result.category,
@@ -882,12 +883,13 @@ pub(crate) fn order_results(results: &[SearchResult]) -> Vec<SearchResult> {
         }
     }
 
-    // `grouped` は 0..sorted.len() の順列なので、各実体は一度だけ取り出せる。
-    let mut slots: Vec<Option<SearchResult>> = sorted.into_iter().map(Some).collect();
-    grouped
+    // `grouped` は 0..results.len() の順列なので、各実体は一度だけ動く。
+    let mut slots: Vec<Option<SearchResult>> =
+        std::mem::take(results).into_iter().map(Some).collect();
+    *results = grouped
         .into_iter()
         .map(|index| slots[index].take().expect("each result is placed once"))
-        .collect()
+        .collect();
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1231,8 +1233,8 @@ mod tests {
             web.score = 10.0 - index as f64;
             results.push(web);
         }
-        let ordered = order_results(&results);
-        assert_eq!(ordered.len(), results.len());
+        order_results(&mut results);
+        let ordered = &results;
         // The higher scored web results keep their order at the front ...
         assert_eq!(
             ordered[..4]

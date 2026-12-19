@@ -293,8 +293,6 @@ fn cursor_page(reply: Reply) -> Option<(String, Vec<Reply>)> {
 enum Reply {
     Simple(String),
     Bulk(Option<String>),
-    #[allow(dead_code)]
-    Integer(i64),
     Array(Vec<Reply>),
     Nil,
 }
@@ -385,7 +383,9 @@ impl Connection {
         Ok(match marker {
             '+' => Reply::Simple(rest),
             '-' => return Err(EngineError::Message(format!("valkey: {rest}"))),
-            ':' => Reply::Integer(rest.parse().unwrap_or(0)),
+            // Integers carry no value this engine reads; the line above already
+            // consumed the reply.
+            ':' => Reply::Nil,
             '$' => match resp_bulk_length(&rest)? {
                 None => Reply::Nil,
                 Some(length) => {

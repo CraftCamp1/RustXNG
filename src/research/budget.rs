@@ -618,6 +618,8 @@ fn trim(full: &ResearchReport, keep: &Keep, evidence: Option<EvidenceBundle>) ->
             .cloned()
             .collect(),
         llm_used: full.llm_used,
+        content_trust: full.content_trust.clone(),
+        note: full.note.clone(),
         elapsed_ms: full.elapsed_ms,
         status: full.status,
         truncated: full.truncated,

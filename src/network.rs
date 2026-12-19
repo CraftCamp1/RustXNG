@@ -793,7 +793,7 @@ impl Network {
                                     CachedResponse {
                                         status: response.status,
                                         final_url: response.final_url.clone(),
-                                        headers: response.headers.clone(),
+                                        headers: std::sync::Arc::new(response.headers.clone()),
                                         body: std::sync::Arc::new(response.body.clone()),
                                         etag: validator(&response.headers, "etag"),
                                         last_modified: validator(
@@ -963,7 +963,10 @@ fn cached_response(cached: CachedResponse) -> EngineResponse {
     EngineResponse {
         status: cached.status,
         final_url: cached.final_url,
-        headers: cached.headers,
+        // The cache keeps another handle, so unwrapping only helps once the
+        // entry was evicted; otherwise this is the one owned copy a hit pays.
+        headers: std::sync::Arc::try_unwrap(cached.headers)
+            .unwrap_or_else(|shared| (*shared).clone()),
         body: cached.body.as_ref().clone(),
     }
 }

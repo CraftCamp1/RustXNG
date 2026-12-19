@@ -341,7 +341,8 @@ fn pair_conflicts(a: &Claim, b: &Claim, topic_terms: &[String]) -> Vec<EvidenceC
 
 /// Canonical numeric values grouped by normalized unit. Version
 /// numbers (`1.2.3`) get unit `version`; years and ISO dates are excluded
-/// (they are handled by [`date_tokens`]).
+/// (they are handled by [`date_tokens`]). Values keep their sign, so a
+/// reversal (`-5%` vs `+5%`) is a discrepancy.
 fn numeric_mentions(text: &str) -> BTreeMap<String, BTreeSet<String>> {
     let mut excluded: Vec<(usize, usize)> = Vec::new();
     let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -358,9 +359,14 @@ fn numeric_mentions(text: &str) -> BTreeMap<String, BTreeSet<String>> {
         excluded.push((m.start(), m.end()));
     }
     for m in number_regex().find_iter(text) {
+        // A leading sign belongs to the number but never to a date or
+        // version it is attached to, so the exclusion check uses the first
+        // digit.
+        let core = m.as_str().trim_start_matches(['-', '−', '+']);
+        let core_start = m.start() + (m.as_str().len() - core.len());
         if excluded
             .iter()
-            .any(|(s, e)| m.start() >= *s && m.start() < *e)
+            .any(|(s, e)| core_start >= *s && core_start < *e)
         {
             continue;
         }
@@ -386,18 +392,28 @@ fn first_numeric_discrepancy<'a>(
 }
 
 /// `1,234.50` -> `1234.5` so equal numbers compare equal across formats.
-/// Textual, because `f64` merges distinct long numbers and overflows to `inf`.
+/// A leading sign (ASCII `-`, Unicode minus `−` or `+`) is kept, so `-5%`
+/// and `+5%` stay distinct. Textual, because `f64` merges distinct long
+/// numbers and overflows to `inf`.
 fn canonical_number(raw: &str) -> String {
-    let cleaned = raw.replace(',', "");
+    let (sign, digits) = match raw.chars().next() {
+        Some('-') => ("-", &raw[1..]),
+        // U+2212, the typographic minus many pages use.
+        Some('−') => ("-", &raw['−'.len_utf8()..]),
+        Some('+') => ("+", &raw[1..]),
+        _ => ("", raw),
+    };
+    let cleaned = digits.replace(',', "");
     let (integer, fraction) = cleaned.split_once('.').unwrap_or((&cleaned, ""));
     let integer = match integer.trim_start_matches('0') {
         "" => "0",
         digits => digits,
     };
-    match fraction.trim_end_matches('0') {
+    let normalized = match fraction.trim_end_matches('0') {
         "" => integer.to_string(),
         digits => format!("{integer}.{digits}"),
-    }
+    };
+    format!("{sign}{normalized}")
 }
 
 /// Unit written right after a number (`12 ms`, `25%`, `100円`).
@@ -529,7 +545,7 @@ fn version_regex() -> &'static Regex {
 
 fn number_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\d[\d,]*(?:\.\d+)?").expect("static regex"))
+    RE.get_or_init(|| Regex::new(r"[-−+]?\d[\d,]*(?:\.\d+)?").expect("static regex"))
 }
 
 fn date_regex() -> &'static Regex {

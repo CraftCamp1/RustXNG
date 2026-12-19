@@ -35,12 +35,13 @@ pub(crate) fn is_valid_timeout_limit(value: f64) -> bool {
     value.is_finite() && value > 0.0 && value <= MAX_TIMEOUT_LIMIT
 }
 
-/// Resolve the effective search timeout in seconds. A non-finite or
-/// non-positive override — reachable through the library API, which
-/// bypasses the HTTP validation — falls back to the configured limit.
+/// Resolve the effective search timeout in seconds. This is the single
+/// point every override passes through — the HTTP parameter, the `\<seconds>`
+/// query syntax and the library API — so an invalid value (non-finite,
+/// non-positive or above the server cap) falls back to the configured limit.
 fn resolve_timeout_limit(requested: Option<f64>, configured: f64) -> f64 {
     requested
-        .filter(|value| value.is_finite() && *value > 0.0)
+        .filter(|value| is_valid_timeout_limit(*value))
         .unwrap_or(configured)
 }
 
@@ -663,13 +664,14 @@ impl Searcher {
         }
     }
 
-    fn result_container(&self, explain: bool) -> ResultContainer {
+    fn result_container(&self, request: &SearchRequest) -> ResultContainer {
         let mut container = ResultContainer::new();
         container.set_dedup(DedupPolicy {
             url_variants: self.settings.search.dedup_fuzzy,
             near_duplicates: self.settings.search.dedup_fuzzy,
         });
-        container.set_explain(explain);
+        container.set_domain_filter(&request.include_domains, &request.exclude_domains);
+        container.set_explain(request.explain);
         container
     }
 
@@ -713,7 +715,7 @@ impl Searcher {
         {
             return false;
         }
-        let mut local = self.result_container(false);
+        let mut local = self.result_container(request);
         for (&source, answer) in answers {
             if let Ok(hits) = &answer.hits {
                 self.merge_index_hits(&mut local, source, hits.clone());
@@ -723,14 +725,9 @@ impl Searcher {
             return false;
         }
         close(&mut local);
-        let mut results = local.ordered().to_vec();
-        crate::results::filter_results(
-            &mut results,
-            &request.include_domains,
-            &request.exclude_domains,
-            None,
-        );
-        results.len() >= settings.local_first_min_results
+        // The container applied the domain filter when it closed, so the
+        // remaining results are already the eligible ones.
+        local.into_ordered().len() >= settings.local_first_min_results
     }
 
     /// Engines that answer a request, in registry order.
@@ -1276,7 +1273,7 @@ impl Searcher {
             .map(|outcome| (outcome.engine.clone(), outcome.weight))
             .collect();
 
-        let mut container = self.result_container(request.explain);
+        let mut container = self.result_container(&request);
         for outcome in outcomes {
             response.engines.push(outcome.engine.clone());
             match outcome.items {
@@ -1383,7 +1380,10 @@ impl Searcher {
 
         close(&mut container);
 
-        let mut results = container.ordered().to_vec();
+        // The parts move out of the container: the ordered results are handed
+        // over, not cloned, and the response metadata follows them.
+        let parts = container.into_parts();
+        let mut results = parts.results;
         for result in &mut results {
             self.plugins.on_result(
                 result,
@@ -1403,7 +1403,7 @@ impl Searcher {
         // answer "python dict get method" with a tutorial page; asking for a
         // site-scoped query surfaces the reference page itself.
         if external_allowed && !request.site_retry_done {
-            results = self.site_scoped_retry(&request, results).await;
+            results = self.site_scoped_retry(&request, results, deadline).await;
         }
 
         // Both passes above sort by score, so spreading hosts has to come last.
@@ -1433,15 +1433,15 @@ impl Searcher {
                 .await;
         }
 
-        response.number_of_results = container.number_of_results();
-        response.paging = container.paging;
-        response.answers = container.answers.clone();
-        response.corrections = container.corrections.iter().cloned().collect();
-        response.infoboxes = container.infoboxes.clone();
-        response.suggestions = container.suggestions.iter().cloned().collect();
-        response.unresponsive_engines = container.unresponsive_engines.clone();
-        response.timings = container.timings.clone();
-        response.engine_data = container.engine_data.clone();
+        response.number_of_results = parts.number_of_results;
+        response.paging = parts.paging;
+        response.answers = parts.answers;
+        response.corrections = parts.corrections;
+        response.infoboxes = parts.infoboxes;
+        response.suggestions = parts.suggestions;
+        response.unresponsive_engines = parts.unresponsive_engines;
+        response.timings = parts.timings;
+        response.engine_data = parts.engine_data;
         response.results = results;
 
         if request.query.redirect_to_first_result {
@@ -1604,9 +1604,12 @@ impl Searcher {
         // The circuit is the softer layer behind the suspension check: an
         // engine the window judged unhealthy waits here until its trial.
         // The budget check above runs first so a trial is never consumed by a
-        // search that will not start the engine.
-        match self.states.circuit_admission(&name, &self.settings.search) {
-            CircuitAdmission::Allow | CircuitAdmission::Trial => {}
+        // search that will not start the engine. The permit stays alive for
+        // the whole run: dropping it early would hand the trial to the next
+        // request while this one is still in flight.
+        let permit = match self.states.circuit_admission(&name, &self.settings.search) {
+            CircuitAdmission::Allow => None,
+            CircuitAdmission::Trial(permit) => Some(permit),
             CircuitAdmission::Skip { state, remaining } => {
                 tracing::debug!(
                     engine = %name,
@@ -1623,7 +1626,7 @@ impl Searcher {
                     reason: Some(circuit_reason(state)),
                 };
             }
-        }
+        };
 
         let started = Instant::now();
 
@@ -1631,12 +1634,27 @@ impl Searcher {
         let items = self.run_engine_inner(engine, request, timeout).await;
         let elapsed = started.elapsed();
 
-        match &items {
-            Ok(items) => {
+        match (permit, &items) {
+            (Some(permit), Ok(items)) => self.states.record_trial_success(
+                &name,
+                items.len(),
+                elapsed,
+                &self.settings.search,
+                permit,
+            ),
+            (Some(permit), Err(kind)) => {
+                Metrics::incr(&self.metrics.engine_errors, 1);
+                if *kind == FailureKind::Timeout {
+                    Metrics::incr(&self.metrics.engine_timeouts, 1);
+                }
+                self.states
+                    .record_trial_failure(&name, *kind, &self.settings.search, permit);
+            }
+            (None, Ok(items)) => {
                 self.states
                     .record_success(&name, items.len(), elapsed, &self.settings.search)
             }
-            Err(kind) => {
+            (None, Err(kind)) => {
                 Metrics::incr(&self.metrics.engine_errors, 1);
                 if *kind == FailureKind::Timeout {
                     Metrics::incr(&self.metrics.engine_timeouts, 1);
@@ -1765,7 +1783,7 @@ impl Searcher {
                 last_answer = Some(Instant::now());
             }
             if let Ok(items) = &outcome.items {
-                collected += items.len();
+                collected += result_count(items);
             }
             start_official(&outcome);
             done[index] = Some(outcome);
@@ -1813,7 +1831,7 @@ impl Searcher {
             .await;
             for outcome in &tier_outcomes {
                 if let Ok(items) = &outcome.items {
-                    collected += items.len();
+                    collected += result_count(items);
                 }
             }
             outcomes.extend(tier_outcomes);
@@ -1827,12 +1845,21 @@ impl Searcher {
     /// Fetch readable page text for the first few results (raw content).
     /// Run a site-scoped search when the site named in the query is missing
     /// from the first pass, and splice its best pages into the results.
+    ///
+    /// The second pass shares the original search's absolute deadline: when
+    /// that budget is already spent, the first pass's results are returned
+    /// as they are.
     async fn site_scoped_retry(
         &self,
         request: &SearchRequest,
         mut results: Vec<SearchResult>,
+        deadline: Instant,
     ) -> Vec<SearchResult> {
         if !self.settings.search.site_scoped_retry || !request.is_general_search() {
+            return results;
+        }
+        let now = Instant::now();
+        if now >= deadline {
             return results;
         }
         let text = request.query.query_text();
@@ -1861,12 +1888,9 @@ impl Searcher {
             // The indexes were already found wanting; ask the engines too.
             second.mode = Some(SearchMode::Hybrid);
         }
-        second.timeout_limit = Some(
-            request
-                .timeout_limit
-                .unwrap_or(self.settings.search.timeout_limit)
-                .min(2.0),
-        );
+        // Whatever is left of the original budget, capped at the usual second
+        // pass bound; `resolve_timeout_limit` validates it again centrally.
+        second.timeout_limit = Some((deadline - now).as_secs_f64().min(2.0));
         second.include_raw_content = false;
         second.max_results = None;
         let response = Box::pin(self.search(second)).await;
@@ -2160,6 +2184,16 @@ impl Searcher {
         self.states
             .snapshot_configured(&self.registry.names(), self.registry.failed())
     }
+}
+
+/// How many of an engine's items are actual results. Suggestions,
+/// corrections, answers and engine data never count toward an early-stopping
+/// target: only results fill a result page.
+fn result_count(items: &[EngineItem]) -> usize {
+    items
+        .iter()
+        .filter(|item| matches!(item, EngineItem::Result(_)))
+        .count()
 }
 
 /// Applies a site-scoped score when its adjustment can represent it.
@@ -3579,7 +3613,13 @@ mod orchestration_tests {
         original.locale = "ja-JP".into();
         let request = SearchRequest::new(original.clone());
 
-        searcher.site_scoped_retry(&request, Vec::new()).await;
+        searcher
+            .site_scoped_retry(
+                &request,
+                Vec::new(),
+                Instant::now() + Duration::from_secs(10),
+            )
+            .await;
 
         let queries = selected.queries.lock().unwrap();
         assert_eq!(queries.len(), 1);
@@ -3600,7 +3640,13 @@ mod orchestration_tests {
             .search
             .site_scoped_retry = true;
         let request = SearchRequest::new(query("!selected rust traits", &searcher.registry));
-        searcher.site_scoped_retry(&request, Vec::new()).await;
+        searcher
+            .site_scoped_retry(
+                &request,
+                Vec::new(),
+                Instant::now() + Duration::from_secs(10),
+            )
+            .await;
         assert!(selected.queries.lock().unwrap().is_empty());
     }
 
@@ -3621,7 +3667,11 @@ mod orchestration_tests {
         let second = result("https://example.net/reference", 9.0);
         let duplicate = result("https://doc.rust-lang.org/rust/0", 2.0);
         let results = searcher
-            .site_scoped_retry(&request, vec![first, second, duplicate])
+            .site_scoped_retry(
+                &request,
+                vec![first, second, duplicate],
+                Instant::now() + Duration::from_secs(10),
+            )
             .await;
 
         assert_eq!(results.len(), 3);
@@ -3645,7 +3695,13 @@ mod orchestration_tests {
                 score,
                 ..SearchResult::new("https://example.org/reference", "Rust traits")
             };
-            let results = searcher.site_scoped_retry(&request, vec![reference]).await;
+            let results = searcher
+                .site_scoped_retry(
+                    &request,
+                    vec![reference],
+                    Instant::now() + Duration::from_secs(10),
+                )
+                .await;
             assert_eq!(results.len(), 4);
             assert_eq!(results[0].url, "https://example.org/reference");
             assert!(results.windows(2).all(|pair| pair[0].score > pair[1].score));

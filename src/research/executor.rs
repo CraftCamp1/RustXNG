@@ -148,6 +148,9 @@ struct PageRead {
     canonical: Option<String>,
     published: Option<String>,
     modified: Option<String>,
+    /// When the reader fetched or last revalidated the page; `None` when the
+    /// serving path does not report it.
+    fetched_at: Option<String>,
     records: Vec<serde_json::Value>,
     links: Vec<String>,
 }
@@ -455,7 +458,10 @@ impl<'a> Run<'a> {
         candidate.records = page.records;
         candidate.links = page.links;
         candidate.fetched = true;
-        candidate.retrieved_at = now_rfc3339();
+        // Keep the reader's own fetch/revalidation time: a page served from
+        // cache was not fetched now, and reporting it as such would lie about
+        // how fresh its text is.
+        candidate.retrieved_at = page.fetched_at.unwrap_or_else(now_rfc3339);
         self.emit(source_event(&self.candidates[target])).await;
     }
 
@@ -689,13 +695,32 @@ impl<'a> Run<'a> {
                 None => {}
             }
         }
+        // Web excerpts are untrusted data; an LLM report derived from them is
+        // untrusted twice over. Readers (human or agent) must know which they
+        // are looking at before trusting a claim.
+        let llm_used = planned_with_llm || report.is_some();
+        let (content_trust, note) = if llm_used {
+            (
+                Some(crate::research::CONTENT_TRUST_DERIVED.to_string()),
+                Some(crate::research::UNTRUSTED_CONTENT_NOTE.to_string()),
+            )
+        } else if !sources.is_empty() || !records.is_empty() {
+            (
+                Some(crate::research::CONTENT_TRUST_UNTRUSTED.to_string()),
+                Some(crate::research::UNTRUSTED_CONTENT_NOTE.to_string()),
+            )
+        } else {
+            (None, None)
+        };
 
         let full = ResearchReport {
-            llm_used: planned_with_llm || report.is_some(),
+            llm_used,
             question,
             queries: self.queries,
             sources,
             report,
+            content_trust,
+            note,
             depth: self.options.depth,
             stages_completed,
             extracted_records: records,
@@ -845,6 +870,9 @@ async fn read_page(
         let page = reader.read(url, max_chars).await?;
         return Ok(PageRead {
             text: page.text.to_string(),
+            // A cached page keeps the moment the reader actually fetched or
+            // revalidated it, not the moment research happened to read it.
+            fetched_at: page.fetched_at,
             ..PageRead::default()
         });
     }
@@ -955,6 +983,7 @@ fn dissect(
         canonical: crate::content::canonical_url(&document, base.as_ref()),
         published: crate::content::page_published(&document),
         modified: crate::content::page_modified(&document).or(last_modified),
+        fetched_at: None,
         records,
         links,
         url: Some(url),
@@ -965,6 +994,122 @@ fn dissect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An LLM at `base_url`, which also backs the one engine: an engine-free
+    /// instance never calls its LLM.
+    fn llm_settings(base_url: String) -> crate::settings::Settings {
+        use crate::settings::{EngineConfig, Settings};
+
+        let mut settings = Settings::defaults();
+        let mut engine = EngineConfig::new("mwmbl", "mwmbl", "mwm", &["general"]);
+        engine.base_url = Some(base_url.clone());
+        settings.engines = vec![engine];
+        settings.search.local_index_path.clear();
+        settings.search.wikipedia_index_path.clear();
+        settings.research.enabled = true;
+        settings.research.base_url = base_url;
+        settings.research.api_key = "test-key".into();
+        settings
+    }
+
+    fn options(settings: &crate::settings::Settings, question: &str) -> ResearchOptions {
+        ResearchOptions {
+            question: question.to_string(),
+            queries: None,
+            max_queries: 3,
+            max_sources: 5,
+            depth: 1,
+            timeout: Duration::from_secs(settings.research.deadline.max(1)),
+            max_requests: crate::research::MAX_REQUESTS,
+            tokenizer: crate::mcp::PayloadTokenizer::Cl100kBase,
+            max_tokens: None,
+            include_evidence: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_plans_fall_back_to_the_original_question() {
+        use axum::{Json, Router, routing::post};
+
+        for reply in [
+            "[rust async, tokio runtime]",
+            "just some prose",
+            "[]",
+            r#"["", "  "]"#,
+        ] {
+            let app = Router::new().route(
+                "/chat/completions",
+                post(move || async move {
+                    Json(serde_json::json!({
+                        "choices": [{"message": {"content": reply}}]
+                    }))
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base_url = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let settings = llm_settings(base_url);
+            let searcher = Searcher::new(settings.clone()).unwrap();
+
+            let report = execute(
+                &searcher,
+                &options(&settings, "Rust ownership"),
+                CancelToken::never(),
+                EventSink::none(),
+            )
+            .await;
+            server.abort();
+
+            assert_eq!(
+                report.queries,
+                [
+                    "Rust ownership",
+                    "Rust ownership overview",
+                    "Rust ownership best practices"
+                ],
+                "{reply}"
+            );
+            assert_eq!(report.report.as_deref(), Some(reply));
+            assert!(report.llm_used);
+            assert_eq!(
+                report.content_trust.as_deref(),
+                Some(crate::research::CONTENT_TRUST_DERIVED)
+            );
+            assert!(report.note.is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_llm_calls_do_not_count_as_used() {
+        let app = axum::Router::new().route(
+            "/chat/completions",
+            axum::routing::post(|| async {
+                (
+                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                    axum::Json(serde_json::json!({"error": {"message": "failed"}})),
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let settings = llm_settings(base_url);
+        let searcher = Searcher::new(settings.clone()).unwrap();
+        let mut run_options = options(&settings, "Rust");
+        run_options.max_queries = 2;
+        let report = execute(
+            &searcher,
+            &run_options,
+            CancelToken::never(),
+            EventSink::none(),
+        )
+        .await;
+        server.abort();
+        assert!(!report.llm_used);
+        assert!(report.report.is_none());
+        // Two searches plus the failed planning and synthesis calls.
+        assert_eq!(report.budget_usage.requests_used, 4);
+    }
 
     #[tokio::test]
     async fn finalization_wait_respects_the_whole_run_deadline() {
