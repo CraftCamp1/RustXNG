@@ -12,20 +12,10 @@
       "base_url": "",
       "search_url": ""
     },
-    "openlibrary": {
-      "module": "openlibrary",
-      "base_url": "",
-      "search_url": ""
-    },
     "abcnyheter": {
       "module": "xpath",
       "base_url": "",
       "search_url": "https://startsiden.abcnyheter.no/sok/?q={query}&page={pageno}"
-    },
-    "anaconda": {
-      "module": "xpath",
-      "base_url": "",
-      "search_url": "https://anaconda.org/search?q={query}&page={pageno}"
     },
     "nixos wiki": {
       "module": "mediawiki",
@@ -51,11 +41,6 @@
       "module": "json_engine",
       "base_url": "",
       "search_url": "https://encyclosearch.org/encyclosphere/search?q={query}&page={pageno}&resultsPerPage=15"
-    },
-    "erowid": {
-      "module": "xpath",
-      "base_url": "",
-      "search_url": "https://www.erowid.org/search.php?q={query}&s={pageno}"
     },
     "etymonline": {
       "module": "xpath",
@@ -132,11 +117,6 @@
       "base_url": "",
       "search_url": "https://pub.dev/packages?q={query}&page={pageno}"
     },
-    "searchmysite": {
-      "module": "xpath",
-      "base_url": "",
-      "search_url": "https://searchmysite.net/search/?q={query}&page={pageno}"
-    },
     "tmdb": {
       "module": "xpath",
       "base_url": "",
@@ -156,11 +136,6 @@
       "module": "xpath",
       "base_url": "",
       "search_url": "https://reloado.com/search?q={query}&page={pageno}"
-    },
-    "searchch": {
-      "module": "xpath",
-      "base_url": "",
-      "search_url": "https://search.ch/web/api/loadmore.html?path=/web/&q={query}&page={pageno}"
     },
     "woxikon.de synonyme": {
       "module": "xpath",
@@ -182,11 +157,6 @@
       "base_url": "https://minecraft.wiki/",
       "search_url": ""
     },
-    "dogpile": {
-      "module": "dogpile",
-      "base_url": "",
-      "search_url": ""
-    },
     "openclipart": {
       "module": "openclipart",
       "base_url": "",
@@ -194,16 +164,6 @@
     },
     "lemmy": {
       "module": "lemmy",
-      "base_url": "",
-      "search_url": ""
-    },
-    "luxxle": {
-      "module": "luxxle",
-      "base_url": "",
-      "search_url": ""
-    },
-    "findborg": {
-      "module": "findborg",
       "base_url": "",
       "search_url": ""
     },
@@ -227,11 +187,6 @@
       "base_url": "",
       "search_url": ""
     },
-    "goodreads": {
-      "module": "goodreads",
-      "base_url": "",
-      "search_url": ""
-    },
     "soundcloud": {
       "module": "soundcloud",
       "base_url": "",
@@ -252,23 +207,8 @@
       "base_url": "",
       "search_url": ""
     },
-    "andisearch": {
-      "module": "andisearch",
-      "base_url": "",
-      "search_url": ""
-    },
-    "baidu": {
-      "module": "baidu",
-      "base_url": "",
-      "search_url": ""
-    },
     "findfiles": {
       "module": "findfiles",
-      "base_url": "",
-      "search_url": ""
-    },
-    "fireball": {
-      "module": "fireball",
       "base_url": "",
       "search_url": ""
     },
@@ -294,11 +234,6 @@
     },
     "tootfinder": {
       "module": "tootfinder",
-      "base_url": "",
-      "search_url": ""
-    },
-    "tusksearch": {
-      "module": "tusksearch",
       "base_url": "",
       "search_url": ""
     },
@@ -342,18 +277,8 @@
       "base_url": "",
       "search_url": ""
     },
-    "duckduckgo_web": {
-      "module": "duckduckgo_web",
-      "base_url": "",
-      "search_url": ""
-    },
     "r1337x": {
       "module": "1337x",
-      "base_url": "",
-      "search_url": ""
-    },
-    "r360search": {
-      "module": "360search",
       "base_url": "",
       "search_url": ""
     },
@@ -379,11 +304,6 @@
     },
     "ccc_media": {
       "module": "ccc_media",
-      "base_url": "",
-      "search_url": ""
-    },
-    "chinaso": {
-      "module": "chinaso",
       "base_url": "",
       "search_url": ""
     },
@@ -437,18 +357,8 @@
       "base_url": "",
       "search_url": ""
     },
-    "neosearch": {
-      "module": "neosearch",
-      "base_url": "",
-      "search_url": ""
-    },
     "pkg_go_dev": {
       "module": "pkg_go_dev",
-      "base_url": "",
-      "search_url": ""
-    },
-    "sogou": {
-      "module": "sogou",
       "base_url": "",
       "search_url": ""
     },
@@ -484,11 +394,6 @@
     },
     "www1x": {
       "module": "www1x",
-      "base_url": "",
-      "search_url": ""
-    },
-    "yep": {
-      "module": "yep",
       "base_url": "",
       "search_url": ""
     },
@@ -704,11 +609,6 @@
     },
     "moviepilot": {
       "module": "moviepilot",
-      "base_url": "",
-      "search_url": ""
-    },
-    "neocities": {
-      "module": "neocities",
       "base_url": "",
       "search_url": ""
     },

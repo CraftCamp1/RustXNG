@@ -28,7 +28,6 @@
 pub mod acfun;
 pub mod ahmia;
 pub mod alpinelinux;
-pub mod andisearch;
 pub mod annas_archive;
 pub mod ansa;
 pub mod apkmirror;
@@ -40,7 +39,6 @@ pub mod artstation;
 pub mod arxiv;
 pub mod astrophysics_data_system;
 pub mod azure;
-pub mod baidu;
 pub mod bandcamp;
 pub mod bilibili;
 pub mod bing;
@@ -58,7 +56,6 @@ pub mod cachy_os;
 pub mod ccc_media;
 pub mod chatnoir;
 pub mod chefkoch;
-pub mod chinaso;
 pub mod cinii;
 pub mod cloudflareai;
 pub mod core;
@@ -75,12 +72,10 @@ pub mod devicons;
 pub mod dictzone;
 pub mod discourse;
 pub mod docker_hub;
-pub mod dogpile;
 pub mod duckduckgo;
 pub mod duckduckgo_definitions;
 pub mod duckduckgo_extra;
 pub mod duckduckgo_weather;
-pub mod duckduckgo_web;
 pub mod duden;
 pub mod ebay;
 pub mod elasticsearch;
@@ -88,10 +83,8 @@ pub mod emojipedia;
 pub mod europepmc;
 pub mod exaapi;
 pub mod fdroid;
-pub mod findborg;
 pub mod findfiles;
 pub mod findthatmeme;
-pub mod fireball;
 pub mod five_hundred_px;
 pub mod flaticon;
 pub mod flickr;
@@ -107,7 +100,6 @@ pub mod github;
 pub mod github_code;
 pub mod gitlab;
 pub mod gmx;
-pub mod goodreads;
 pub mod grokipedia;
 pub mod hackernews;
 pub mod hex;
@@ -130,7 +122,6 @@ pub mod lemmy;
 pub mod lib_rs;
 pub mod libretranslate;
 pub mod lucide;
-pub mod luxxle;
 pub mod magnific;
 pub mod marginalia;
 #[cfg(feature = "db-engines")]
@@ -150,8 +141,6 @@ pub mod mwmbl;
 #[cfg(feature = "db-engines")]
 pub mod mysql_server;
 pub mod naver;
-pub mod neocities;
-pub mod neosearch;
 pub mod niconico;
 pub mod nine_gag;
 pub mod npm;
@@ -162,7 +151,6 @@ pub mod ollama;
 pub mod open_meteo;
 pub mod openalex;
 pub mod openclipart;
-pub mod openlibrary;
 pub mod opensemantic;
 pub mod openstreetmap;
 pub mod openverse;
@@ -187,7 +175,6 @@ pub mod qiita;
 pub mod quark;
 pub mod qwant;
 pub mod r1337x;
-pub mod r360search;
 pub mod r360search_videos;
 pub mod radio_browser;
 pub mod recoll;
@@ -206,7 +193,6 @@ pub mod senscritique;
 pub mod sepiasearch;
 pub mod seznam;
 pub mod shopify_stock;
-pub mod sogou;
 pub mod sogou_images;
 pub mod sogou_videos;
 pub mod sogou_wechat;
@@ -230,7 +216,6 @@ pub mod tokyotoshokan;
 pub mod tootfinder;
 pub mod torznab;
 pub mod translated;
-pub mod tusksearch;
 pub mod unsplash;
 pub mod uxwing;
 #[cfg(feature = "db-engines")]
@@ -256,7 +241,6 @@ pub mod yahoo_news;
 pub mod yandex;
 pub mod yandex_api;
 pub mod yandex_music;
-pub mod yep;
 pub mod zlibrary;
 
 use crate::engine::EngineHandle;
@@ -280,7 +264,6 @@ pub fn build(config: &EngineConfig) -> Result<EngineHandle, String> {
         "mojeek" => mojeek::Mojeek::from_config(config)?,
         "mwmbl" => mwmbl::Mwmbl::from_config(config)?,
         "npm" => npm::Npm::from_config(config)?,
-        "openlibrary" => openlibrary::OpenLibrary::from_config(config)?,
         "openstreetmap" => openstreetmap::Openstreetmap::from_config(config)?,
         "openverse" => openverse::Openverse::from_config(config)?,
         "photon" => photon::Photon::from_config(config)?,
@@ -295,17 +278,11 @@ pub fn build(config: &EngineConfig) -> Result<EngineHandle, String> {
         "json_engine" => json_engine::JsonEngine::from_config(config)?,
         "mediawiki" => mediawiki::MediaWiki::from_config(config)?,
         "xpath" => xpath::XPathEngine::from_config(config)?,
-        "andisearch" => andisearch::Andisearch::from_config(config)?,
         "apkmirror" => apkmirror::ApkMirror::from_config(config)?,
         "apple_app_store" => apple_app_store::AppleAppStore::from_config(config)?,
-        "baidu" => baidu::Baidu::from_config(config)?,
-        "dogpile" => dogpile::Dogpile::from_config(config)?,
-        "findborg" => findborg::Findborg::from_config(config)?,
         "findfiles" => findfiles::FindFiles::from_config(config)?,
-        "fireball" => fireball::Fireball::from_config(config)?,
         "500px" => five_hundred_px::FiveHundredPx::from_config(config)?,
         "lemmy" => lemmy::Lemmy::from_config(config)?,
-        "luxxle" => luxxle::Luxxle::from_config(config)?,
         "mastodon" => mastodon::Mastodon::from_config(config)?,
         "naver" => naver::Naver::from_config(config)?,
         "9gag" => nine_gag::NineGag::from_config(config)?,
@@ -316,11 +293,9 @@ pub fn build(config: &EngineConfig) -> Result<EngineHandle, String> {
         "qwant" => qwant::Qwant::from_config(config)?,
         "sepiasearch" => sepiasearch::Sepiasearch::from_config(config)?,
         "tootfinder" => tootfinder::Tootfinder::from_config(config)?,
-        "tusksearch" => tusksearch::Tusksearch::from_config(config)?,
         "unsplash" => unsplash::Unsplash::from_config(config)?,
         "bandcamp" => bandcamp::Bandcamp::from_config(config)?,
         "genius" => genius::Genius::from_config(config)?,
-        "goodreads" => goodreads::Goodreads::from_config(config)?,
         "imdb" => imdb::Imdb::from_config(config)?,
         "mixcloud" => mixcloud::Mixcloud::from_config(config)?,
         "soundcloud" => soundcloud::Soundcloud::from_config(config)?,
@@ -334,9 +309,7 @@ pub fn build(config: &EngineConfig) -> Result<EngineHandle, String> {
         "annas_archive" => annas_archive::AnnasArchive::from_config(config)?,
         "discourse" => discourse::Discourse::from_config(config)?,
         "duckduckgo_extra" => duckduckgo_extra::DuckDuckGoExtra::from_config(config)?,
-        "duckduckgo_web" => duckduckgo_web::DuckDuckGoWeb::from_config(config)?,
         "1337x" => r1337x::_1337x::from_config(config)?,
-        "360search" => r360search::Search360::from_config(config)?,
         "artic" => artic::Artic::from_config(config)?,
         "bing_images" => bing_images::BingImages::from_config(config)?,
         "bing_videos" => bing_videos::BingVideos::from_config(config)?,
@@ -345,7 +318,6 @@ pub fn build(config: &EngineConfig) -> Result<EngineHandle, String> {
         "braveapi" => braveapi::BraveApi::from_config(config)?,
         "cachy_os" => cachy_os::CachyOs::from_config(config)?,
         "ccc_media" => ccc_media::CccMedia::from_config(config)?,
-        "chinaso" => chinaso::ChinaSo::from_config(config)?,
         "cinii" => cinii::Cinii::from_config(config)?,
         "cloudflareai" => cloudflareai::CloudflareAi::from_config(config)?,
         "core" => core::Core::from_config(config)?,
@@ -367,10 +339,8 @@ pub fn build(config: &EngineConfig) -> Result<EngineHandle, String> {
         "geizhals" => geizhals::Geizhals::from_config(config)?,
         "gitea" => gitea::Gitea::from_config(config)?,
         "hex" => hex::Hex::from_config(config)?,
-        "neosearch" => neosearch::Neosearch::from_config(config)?,
         "openalex" => openalex::OpenAlex::from_config(config)?,
         "pkg_go_dev" => pkg_go_dev::PkgGoDev::from_config(config)?,
-        "sogou" => sogou::Sogou::from_config(config)?,
         "sogou_images" => sogou_images::SogouImages::from_config(config)?,
         "sogou_videos" => sogou_videos::SogouVideos::from_config(config)?,
         "sourcehut" => sourcehut::SourceHut::from_config(config)?,
@@ -378,7 +348,6 @@ pub fn build(config: &EngineConfig) -> Result<EngineHandle, String> {
         "steam" => steam::Steam::from_config(config)?,
         "swisscows" => swisscows::Swisscows::from_config(config)?,
         "www1x" => www1x::Www1x::from_config(config)?,
-        "yep" => yep::Yep::from_config(config)?,
         "duden" => duden::Duden::from_config(config)?,
         "fdroid" => fdroid::Fdroid::from_config(config)?,
         "flaticon" => flaticon::Flaticon::from_config(config)?,
@@ -433,7 +402,6 @@ pub fn build(config: &EngineConfig) -> Result<EngineHandle, String> {
         "mediathekviewweb" => mediathekviewweb::Mediathekviewweb::from_config(config)?,
         "microsoft_learn" => microsoft_learn::MicrosoftLearn::from_config(config)?,
         "moviepilot" => moviepilot::Moviepilot::from_config(config)?,
-        "neocities" => neocities::Neocities::from_config(config)?,
         "picjumbo" => picjumbo::Picjumbo::from_config(config)?,
         "podchaser" => podchaser::Podchaser::from_config(config)?,
         "reuters" => reuters::Reuters::from_config(config)?,

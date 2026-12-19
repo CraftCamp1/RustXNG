@@ -2,8 +2,6 @@
 
 [English](README.md) · [한국어](README.ko.md) · [ウェブサイト](https://xng.sahen.site/)
 
-[![技術者倫理 遵守済み](https://img.shields.io/badge/%E6%8A%80%E8%A1%93%E8%80%85%E5%80%AB%E7%90%86-%E9%81%B5%E5%AE%88%E6%B8%88%E3%81%BF-0a0a0a?style=for-the-badge&labelColor=ffffff)](https://技術者倫理.com)
-
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="static/logo-wordmark-light.png">
@@ -22,7 +20,7 @@ RustXNGは複数の検索サービスの結果を1つの順位リストに統合
 | メタ検索 | 複数の検索元の結果を1つの順位リストに統合し、検索元ごとの状態と休止を報告します。検索元の構成は`--profile`で選びます。 |
 | 本文抽出 | `/scrape`、`/crawl`、`/map`、`/extract`でページをMarkdown、リンク、構造化レコード、メタデータに変換します。検索結果に本文を付けることもできます。 |
 | ローカル索引 | 自分でクロールしたサイトをTantivyの索引にし、Wikipediaダンプも取り込めます。外部への検索は発生しません。 |
-| MCP | `search`、`read_page`、`scrape_page`の読み取り専用ツールをstdioとStreamable HTTPで提供します。 |
+| MCP | `search`、`read_page`、`scrape_page`、`research`の4つの読み取り専用ツールをstdioとStreamable HTTPで提供します。 |
 | 既定でプライバシー重視 | ループバックにのみ接続し、外部への通報は行いません。robots.txt（RFC 9309）に従い、取得先とリダイレクトのたびに接続先アドレスを検査します。 |
 | 運用 | `/healthz`、`/readyz`、`/stats`、`/metrics`に加え、起動前の確認に`--check-config`と`--check-engines`を用意しています。 |
 
@@ -36,6 +34,8 @@ RustXNGは複数の検索サービスの結果を1つの順位リストに統合
 cargo install rustxng --locked
 ```
 
+PostgreSQL、MySQL、MariaDB、SQLite、MongoDB、Valkeyを検索元にする場合は、`cargo install rustxng --locked --features db-engines`でインストールし、接続先を設定します。[ビルド構成](docs/LIGHTWEIGHT.md)を参照してください。
+
 ダウンロードしたファイルは、実行前に同じ場所に公開されているSHA-256チェックサムと照合してください。
 
 **2. コンテナで起動する場合。**
@@ -47,7 +47,7 @@ cargo install rustxng --locked
 
 ```bash
 docker run --rm -p 127.0.0.1:29483:29483 \
-  -e SEARXNG_PORT=29483 ghcr.io/rustxng/rustxng:latest \
+  ghcr.io/rustxng/rustxng:latest \
   --bind 0.0.0.0 --port 29483
 ```
 
@@ -75,9 +75,12 @@ curl --fail --get 'http://127.0.0.1:29483/search' \
 | `GET /crawl` | robots.txtと取得間隔を守り、件数を限定した幅優先クロールを行います。 |
 | `GET /map` | サイトのsitemapとシードリンクのURL一覧を返します。 |
 | `GET /extract` | ページからJSON-LD、定義リスト、表のレコードを抽出します。 |
+| `GET /research`, `POST /research` | 複数段階の調査で出典に基づく根拠を集めます。進捗はSSEまたはNDJSONで配信できます。 |
 | `POST /mcp` | MCPのStreamable HTTPトランスポートです。`mcp.http`で有効にします。 |
 | `GET /healthz`、`GET /readyz` | 稼働確認と、検索元が構成されているかの確認。`/readyz`はページを配信できても検索できない構成で503を返します。 |
 | `GET /stats`、`GET /metrics` | 実行時メトリクス。 |
+
+起動済みのRustXNGに接続する公式SDKは、[Rust（`RustXngClient`）](src/client.rs)、[Python](sdk/python/README.md)、[TypeScript](sdk/typescript/README.md)に対応しています。
 
 検索のパラメーターには`language`、`engines`、`include_domains`、`exclude_domains`、`time_range`、`include_raw_content=1`、`accept_language`があります。未知の検索元名をエラーとして扱いたいクライアントは`strict_engines=1`を付けます（既定はSearXNG互換のフォールバック動作）。期間の絞り込みは検索元の対応状況によります。
 
@@ -104,6 +107,7 @@ MCPのツールは読み取り専用です。
 - `search`：順位順に最大10件（既定5件）を返し、抜粋は1件500文字までです。`explain: true`を指定すると、応答サイズの上限に収まる場合にスコアの内訳と検索語の解析を返します。
 - `read_page`：同じセッションの`search`が返したURLの本文を返します。`query`を指定すると、抽出した本文から関連する文章を最大3件に絞ります。既定は4,000文字、`max_chars`は最大20,000文字で、`offset`と`next_offset`で続きを読めます。
 - `scrape_page`：`search`が返したURLから、Markdown、メタデータ、リンク、レコード、フィンガープリントを返します。`/scrape`と同じ取得処理です。
+- `research`：検索を計画して複数の出典を読み取り、重複を除きます。深さ2以上では出典に基づく根拠も返せます。
 
 MCPは文字数とバイト数の上限を適用します。直列化した`structuredContent`のトークン数を厳密に制限するには、`tokenizer`（`cl100k_base`または`o200k_base`）と`max_payload_tokens`の両方を指定します。JSON-RPCの外皮とクライアント側の構成は計算に含みません。HTTPトランスポートをループバック以外に公開するときは`mcp.auth_token`を設定して`Authorization: Bearer <token>`を必須にするか、認証プロキシの後ろに置いてください。受け付ける`Host`は`mcp.allowed_hosts`で制限できます。
 
@@ -162,3 +166,5 @@ rustxng --config my-settings.toml
 RustXNGは[AGPL-3.0-or-later](LICENSE)で提供されます。SearXNGの設計とエンジンの挙動を土台にしており、上流と第三者の帰属表示は[NOTICE](NOTICE)に残しています。不具合の報告や提案、プルリクエストは[Issues](https://github.com/RustXNG/RustXNG/issues)と[Discussions](https://github.com/RustXNG/RustXNG/discussions)で受け付けます。手順は[CONTRIBUTING.md](CONTRIBUTING.md)にあります。[GOVERNANCE.md](GOVERNANCE.md)と[MAINTAINERS.md](MAINTAINERS.md)も参照してください。
 
 コードのライセンスは、外部の検索サービスが提供するデータの取得や再配布を許可するものではありません。
+
+[![技術者倫理 遵守済み](https://img.shields.io/badge/%E6%8A%80%E8%A1%93%E8%80%85%E5%80%AB%E7%90%86-%E9%81%B5%E5%AE%88%E6%B8%88%E3%81%BF-0a0a0a?style=for-the-badge&labelColor=ffffff)](https://技術者倫理.com)

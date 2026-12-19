@@ -6,6 +6,8 @@ SearXNGのエンジン定義を移植しています。Google関連の一部エ�
 python3 tools/provider_inventory.py   # docs/providers.csv を更新
 ```
 
+現在の同梱設定は253エントリで、既定で有効なのは35件です。
+
 ## 過去の移植時点の記録（現在の既定設定ではない）
 
 以下は過去の移植時点の記録で、現在の対応数や動作保証ではありません。
@@ -17,7 +19,7 @@ python3 tools/provider_inventory.py   # docs/providers.csv を更新
 | 上流エントリのうち型を実装済み | **352 / 352（100%）** |
 | 上流にない追加エンジン | yahoo_japan（日本語検索） |
 | 本移植の設定エントリ | 275 |
-| 当時の既定で有効なエントリ | 約170（**歴史的な値**。現在の既定は273エントリ中34件） |
+| 当時の既定で有効なエントリ | 約170 |
 | テスト | ユニット 722 + 統合 14 |
 
 ## 移植を支える仕組み
@@ -33,13 +35,13 @@ python3 tools/provider_inventory.py   # docs/providers.csv を更新
 | 分類 | 数 | 状態 |
 | --- | ---: | --- |
 | スクレイパー / HTTP API | 約200（移植時） | 型の実装と、利用条件に沿った実行の可否は別。多数は現在既定無効 |
-| 検索バックエンド（HTTP） | 3 | `elasticsearch` / `sorl` / `meilisearch`（`base_url` + index / collection を設定） |
+| 検索バックエンド（HTTP） | 3 | `elasticsearch` / `solr` / `meilisearch`（`base_url` + index / collection を設定） |
 | データベース・ローカル検索・関連検索バックエンド | 8（移植時の分類） | PostgreSQL、MySQL、MariaDB、MongoDB、SQLite、Valkeyは検索処理を実装。RecollとOpen Semantic SearchはHTTP検索先に接続する |
 | MediaWiki / 宣言型 | 40 以上 | `tools/import_engines.py` で上流定義から生成 |
 
 ### DB ドライバ直結エンジンについて
 
-`postgresql`、`mysql_server`、`mariadb_server`、`mongodb`、`sqlite`は対応するデータベースへの検索処理を持ち、`valkey_server`はRESPで検索します。`recoll`と`opensemantic`はHTTP経由で既存の検索サービスを使うアダプターです。認証情報、実際のデータベース、設定に依存するため、型が存在するだけで接続成功や上流との完全互換を保証するものではありません。対応状況は各エンジンの実装とテストで検証してください。
+`--features db-engines` を付けると `postgresql`、`mysql_server`、`mariadb_server`、`mongodb`、`sqlite`、`valkey_server` をビルドできます。`recoll` と `opensemantic` はHTTP経由で既存の検索サービスに接続します。各バックエンドを使うには利用者による設定が必要です。
 
 ### 実装済みでも既定で無効なもの
 

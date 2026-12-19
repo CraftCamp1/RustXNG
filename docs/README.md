@@ -24,7 +24,7 @@ for a quick start, then use this index.
 - [RDSH.md](RDSH.md): configuration for use from rdsh
 - [OBSERVABILITY.md](OBSERVABILITY.md): `/metrics` series, engine health, alert examples, `/healthz` vs `/readyz`
 - [DEPENDENCIES.md](DEPENDENCIES.md): dependency licenses, prohibitions and source checks (`deny.toml`)
-- [LIGHTWEIGHT.md](LIGHTWEIGHT.md): default / minimal / full feature comparison
+- [LIGHTWEIGHT.md](LIGHTWEIGHT.md): default build and optional database engines
 
 ## Search and indexing
 
@@ -62,7 +62,7 @@ for a quick start, then use this index.
 - [engineering/SSRF-MATRIX.md](engineering/SSRF-MATRIX.md): destination and redirect validation per outbound path
 - [engineering/DECISIONS.md](engineering/DECISIONS.md): design decisions (ADRs)
 - [engineering/RISKS.md](engineering/RISKS.md): open items and tracking
-- [engineering/EXECUTION_STATE.md](engineering/EXECUTION_STATE.md), [engineering/AUDIT.md](engineering/AUDIT.md), [engineering/RELEASE-PLAN.md](engineering/RELEASE-PLAN.md): audit and release records
+- [engineering/AUDIT.md](engineering/AUDIT.md): engineering audit records
 - [engineering/final-audit/](engineering/final-audit/): past snapshots for independent auditors
 
 ## Porting records

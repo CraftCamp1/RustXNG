@@ -101,9 +101,9 @@ components:
       required: [position, relevance, agreement, text_match, freshness, spam_penalty, page_factor, authority, language]
       properties:
         position: { type: number, description: Fusion of engine weights and rank }
-        relevance: { type: number, description: Relevance of URL, title and snippet }
+        relevance: { type: number, description: "Relevance of URL, title and snippet" }
         agreement: { type: number, description: Agreement of independent engines }
-        text_match: { type: number, description: Term, concept and question match of title and snippet }
+        text_match: { type: number, description: "Term, concept and question match of title and snippet" }
         freshness: { type: number, description: Bonus for publication date }
         spam_penalty: { type: number, minimum: 0, description: Penalty for keyword stuffing (the subtracted value) }
         page_factor: { type: number, description: Discount factor for deep pages. 1 on the first page }
@@ -185,7 +185,7 @@ components:
       properties:
         engine: { type: string }
         reason: { type: string }
-        seconds_remaining: { type: integer, minimum: 0, description: Remaining seconds, rounded up }
+        seconds_remaining: { type: integer, minimum: 0, description: "Remaining seconds, rounded up" }
     EngineStats:
       type: object
       required: [requests, results, errors, timeouts, http_errors, total_time, latency_ewma]
@@ -299,7 +299,7 @@ components:
           minimum: 0
           description: 'Seconds from a numeric upstream Retry-After (the HTTP-date form stays in the error text only)'
         elapsed_ms: { type: integer, minimum: 0 }
-        truncated: { type: boolean, description: markdown/raw was cut at max_chars, or content was dropped by max_tokens }
+        truncated: { type: boolean, description: "markdown/raw was cut at max_chars, or content was dropped by max_tokens" }
         truncated_by_budget:
           type: boolean
           description: True when content was cut to fit max_tokens. Omitted when nothing was cut.
@@ -417,7 +417,7 @@ components:
           type: [string, "null"]
           pattern: '^[0-9a-f]{16}$'
           description: Fingerprint of the readable text. null on unreadable pages.
-        truncated: { type: boolean, description: markdown was cut at max_chars, or content was dropped by max_tokens }
+        truncated: { type: boolean, description: "markdown was cut at max_chars, or content was dropped by max_tokens" }
         elapsed_ms: { type: integer, description: Milliseconds for fetch plus analysis of this page }
         alternates:
           type: object
@@ -443,7 +443,7 @@ components:
         pages:
           type: array
           items: { $ref: '#/components/schemas/CrawledPage' }
-        truncated: { type: boolean, description: Cut off by the page limit, the deadline or max_tokens }
+        truncated: { type: boolean, description: "Cut off by the page limit, the deadline or max_tokens" }
         truncated_by_budget:
           type: boolean
           description: True when content was cut to fit max_tokens. Omitted when nothing was cut.
@@ -471,7 +471,7 @@ components:
       type: object
       required: [fetched_at]
       properties:
-        published_at: { type: string, description: RFC 3339 UTC when the date was interpretable, otherwise the original string }
+        published_at: { type: string, description: "RFC 3339 UTC when the date was interpretable, otherwise the original string" }
         modified_at: { type: string }
         fetched_at: { type: string }
     GroundedSource:
@@ -602,7 +602,7 @@ components:
         max_sources: { type: integer, minimum: 1, maximum: 50, description: Number of sources in the report. Out-of-range values are clamped }
         depth: { type: integer, minimum: 1, maximum: 3, description: "1 (default) searches and reads pages, 2 adds structured extraction and follow-up searches, 3 adds site maps and related pages. Out of range is a 400" }
         timeout_secs: { type: integer, minimum: 1, description: Overall deadline in seconds. research.deadline is the upper bound }
-        max_requests: { type: integer, minimum: 1, maximum: 60, description: Total number of searches, page fetches, sitemap reads and LLM calls. Out-of-range values are clamped }
+        max_requests: { type: integer, minimum: 1, maximum: 60, description: "Total number of searches, page fetches, sitemap reads and LLM calls. Out-of-range values are clamped" }
         max_tokens: { type: integer, minimum: 256, maximum: 64000, description: Token limit of the whole JSON. Out of range is a 400 }
         tokenizer: { type: string, enum: [cl100k_base, o200k_base], description: Default cl100k_base }
         include_evidence: { type: boolean, description: Default true at depth 2 and up }
@@ -626,7 +626,7 @@ components:
       required: [elapsed_ms, requests_used, max_requests, tokens_used, max_tokens, budget_exhausted]
       properties:
         elapsed_ms: { type: integer, minimum: 0 }
-        requests_used: { type: integer, minimum: 0, description: Started searches, page fetches and sitemap reads. With an LLM enabled the planning and synthesis calls also count as one each }
+        requests_used: { type: integer, minimum: 0, description: "Started searches, page fetches and sitemap reads. With an LLM enabled the planning and synthesis calls also count as one each" }
         max_requests: { type: integer, minimum: 0 }
         tokens_used: { type: integer, minimum: 0, description: Token count of this report's JSON }
         max_tokens: { type: [integer, "null"] }
@@ -637,13 +637,18 @@ components:
       required: [question, queries, sources, report, llm_used, elapsed_ms, status, truncated, depth, stages_completed, budget_usage]
       properties:
         question: { type: string }
-        queries: { type: array, items: { type: string }, description: Search terms actually used, follow-ups included }
+        queries: { type: array, items: { type: string }, description: "Search terms actually used, follow-ups included" }
         sources:
           type: array
           items: { $ref: '#/components/schemas/ResearchSource' }
           description: Deduplicated sources, best first
         report: { type: [string, "null"], description: 'Markdown with `[n]` citations. null when no LLM is configured' }
         llm_used: { type: boolean }
+        content_trust:
+          type: string
+          enum: [untrusted, derived_untrusted]
+          description: Trust label for fetched content or a report derived from it. Omitted when unavailable.
+        note: { type: string, description: Trust caveat for sources and the report. Omitted when unavailable. }
         elapsed_ms: { type: integer, minimum: 0 }
         status: { type: string, enum: [complete, partial, cancelled] }
         truncated: { type: boolean, description: Budget or cancellation left something out }
@@ -782,7 +787,7 @@ paths:
         - { name: include_domains, in: query, schema: { type: string } }
         - { name: exclude_domains, in: query, schema: { type: string } }
         - { name: include_raw_content, in: query, schema: { type: string, enum: ['0', '1', 'true', 'false', 'on', 'off', 'yes', 'no'] } }
-        - { name: accept_language, in: query, schema: { type: string }, description: Language priority for raw page fetches (e.g. ko-KR,ko;q=0.9). }
+        - { name: accept_language, in: query, schema: { type: string }, description: "Language priority for raw page fetches (e.g. ko-KR,ko;q=0.9)." }
         - { name: full, in: query, schema: { type: string }, description: "1 returns the rich JSON with timings and counters." }
         - { name: explain, in: query, schema: { type: string, enum: ['0', '1', 'true', 'false', 'on', 'off', 'yes', 'no'] }, description: "1 adds score_breakdown and query_understanding to the JSON. The response grows, the ranking does not change. max_results can limit the count." }
         - { name: strategy, in: query, schema: { type: string, enum: [parallel, staged] } }
@@ -870,12 +875,17 @@ paths:
       summary: List the URLs of a site (extension not present upstream)
       description: |
         Discovery order: the Sitemap declarations of robots.txt → nested sitemap indexes →
-        the seed page's links. URLs are normalized and limited to the seed's origin with
+        the seed page's links when enabled and no sitemap URLs were found.
+        URLs are normalized and limited to the seed's origin with
         duplicates removed. Fetching uses the same verified reader as page fetches
         (private-address denial, robots.txt compliance) and is subject to the limiter.
       parameters:
         - { name: url, in: query, required: true, schema: { type: string }, description: Seed URL (absolute http(s)) }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 5000 }, description: Upper bound on returned URLs (default 5000) }
+        - name: include_seed_links
+          in: query
+          schema: { type: boolean, default: true }
+          description: Fall back to links on the seed page when no sitemap URLs are found.
       responses:
         '200':
           description: Discovered URLs
@@ -946,7 +956,7 @@ paths:
         - { name: formats, in: query, schema: { type: string }, description: "Comma-separated (markdown,links,records,raw,chunks). Default markdown. An unknown name is a 400." }
         - { name: max_chars, in: query, schema: { type: integer, minimum: 1, maximum: 20000 }, description: Character limit for markdown/raw (default 4000) }
         - { name: include_fingerprint, in: query, schema: { type: string }, description: Return the content fingerprint (16 hex digits) of the body. Enabled by anything but 0/false/no/off }
-        - { name: accept_language, in: query, schema: { type: string }, description: Accept-Language for the upstream fetch (e.g. ja,en;q=0.8). An invalid value is a 400 }
+        - { name: accept_language, in: query, schema: { type: string }, description: "Accept-Language for the upstream fetch (e.g. ja,en;q=0.8). An invalid value is a 400" }
         - { name: if_modified_since, in: query, schema: { type: string, maxLength: 256 }, description: If-Modified-Since for a conditional re-fetch. A 304 answers status not_modified }
         - { name: if_none_match, in: query, schema: { type: string, maxLength: 256 }, description: If-None-Match (the etag of the previous response) for a conditional re-fetch. A 304 answers status not_modified }
         - { name: chunk_tokens, in: query, schema: { type: integer, minimum: 64, maximum: 4096 }, description: "Target token count of one chunk (default 512). Out-of-range values are clamped" }
@@ -1027,7 +1037,7 @@ paths:
       parameters:
         - { name: url, in: query, required: true, schema: { type: string }, description: Seed URL (absolute http(s)) }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50 }, description: Upper bound on fetched pages (default 10) }
-        - { name: depth, in: query, schema: { type: integer, minimum: 0, maximum: 3 }, description: Link levels to follow from the seed (default 1, 0 is the seed only) }
+        - { name: depth, in: query, schema: { type: integer, minimum: 0, maximum: 3 }, description: "Link levels to follow from the seed (default 1, 0 is the seed only)" }
         - { name: include_paths, in: query, schema: { type: string }, description: "Comma-separated regexes (up to 8) applied to the path+query of candidates and delivered URLs. Quantifiers with a comma {m,n} cannot be written" }
         - { name: exclude_paths, in: query, schema: { type: string }, description: "Same as include_paths. exclude wins. Also applied to redirect targets" }
         - { name: include_links, in: query, schema: { type: string }, description: "Also return each page's same-origin link list. Enabled by anything but 0/false/no/off" }
@@ -1069,7 +1079,7 @@ paths:
         - { name: max_sources, in: query, schema: { type: integer, minimum: 1, maximum: 50 } }
         - { name: depth, in: query, schema: { type: integer, minimum: 1, maximum: 3 }, description: "1 (default) searches and reads pages, 2 adds structured extraction and follow-up searches, 3 adds site maps and related pages. Out of range is a 400" }
         - { name: timeout_secs, in: query, schema: { type: integer, minimum: 1 }, description: Overall deadline in seconds. research.deadline is the upper bound }
-        - { name: max_requests, in: query, schema: { type: integer, minimum: 1, maximum: 60 }, description: Total number of searches, page fetches, sitemap reads and LLM calls. Out-of-range values are clamped }
+        - { name: max_requests, in: query, schema: { type: integer, minimum: 1, maximum: 60 }, description: "Total number of searches, page fetches, sitemap reads and LLM calls. Out-of-range values are clamped" }
         - $ref: '#/components/parameters/Tokenizer'
         - $ref: '#/components/parameters/MaxTokens'
         - { name: include_evidence, in: query, schema: { type: string }, description: "Return the evidence bundle. Enabled by default at depth 2 and up. 0/false/no/off disables" }

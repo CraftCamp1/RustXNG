@@ -79,7 +79,7 @@ self-replace = "1"
 encoding_rs = "0.8.35"
 
 [features]
-default = ["db-engines"]
+default = []
 # Database backed engines (postgresql, mysql, mariadb, sqlite, mongodb).
 # Disable with --no-default-features for a smaller binary.
 db-engines = ["dep:postgres", "dep:mysql", "dep:rusqlite", "dep:mongodb", "dep:bson"]

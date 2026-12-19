@@ -78,7 +78,7 @@ curl --fail --get 'http://127.0.0.1:29483/search' \
 `/healthz` はプロセスの応答だけを返します。`/readyz` は構成された検索元の数（`engines`）とローカル索引の有無（`local_index`）を JSON で返し、どちらも無い構成では 503 になります。外部プロバイダーへは問い合わせないため、200 は「手元に検索手段がある」ことを示すだけで、上流の可用性は保証しません。
 
 ```json
-{"ready": true, "engines": 34, "local_index": true, "reasons": []}
+{"ready": true, "engines": 35, "local_index": true, "reasons": []}
 ```
 
 機械可読な API 仕様は [openapi.yaml](openapi.yaml) にあります（`tools/test_openapi.py` がコードとの不一致を検出します）。
@@ -87,14 +87,16 @@ curl --fail --get 'http://127.0.0.1:29483/search' \
 
 | 領域 | 差分 |
 | :--- | :--- |
-| **エンジンの網羅率** | 移植時の記録では上流352エントリ/226型の型対応を報告。**現行の同梱設定は273エントリ中35件が既定有効**。型の存在は実際の動作・許諾・結果一致を保証しない。内訳は [COVERAGE.md](COVERAGE.md) と [PROVIDERS.md](PROVIDERS.md) |
+| **エンジンの網羅率** | **現行の同梱設定は253エントリ中35件が既定有効**。型の存在は実際の動作・許諾・結果一致を保証しない。内訳は [COVERAGE.md](COVERAGE.md) と [PROVIDERS.md](PROVIDERS.md) |
 | **UI** | 単一テーマ（simple 相当）のみ。上流のテンプレート・テーマ資産とマークアップは非互換 |
 | **i18n** | ロケール一覧は 57（上流は 60）。UI の翻訳カタログは未提供（単一テンプレート） |
 | **`/stats`** | 表示形式が上流と異なる（HTML の内容・`/stats/errors` の形） |
 | **サブシステム** | プラグイン 11 / 上流 12、favicon は上流の resolver 方式ではない |
 | **キャッシュ** | メモリ内（TTL + LRU）と Valkey / Redis の両方に対応 |
 | **botdetection** | 信頼プロキシの XFF 解決、IP 制限のスライディング窓、リンクトークン、429 応答 |
-| **DB 直結エンジン** | 11 種すべて実装済み（db-engines フィーチャー、既定で有効） |
+| **DB 直結エンジン** | PostgreSQL、MySQL、MariaDB、SQLite、MongoDB、Valkey はオプションの `db-engines` で利用可能。接続先の設定が必要 |
+
+削除前の同梱設定では273エントリ中35件が既定有効でした。削除した20件はいずれも既定無効で、独自の設定で指定している場合は取り除く必要があります。
 
 ## 検証の方法
 

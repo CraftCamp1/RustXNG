@@ -132,12 +132,14 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: mysql-integration
-      - run: cargo test --locked --test mysql -- --ignored
+      - name: Build and test with database engines
+        run: cargo test --locked --all-targets --features db-engines
+      - run: cargo test --locked --features db-engines --test mysql -- --ignored
         env:
           MYSQL_TEST_PORT: ${{ job.services.mariadb.ports['3306'] }}
 
   no-default-features:
-    # The documented slim build (no database engines) must keep compiling.
+    # The default build excludes the optional database engines.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

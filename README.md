@@ -2,8 +2,6 @@
 
 [日本語](README.ja.md) · [한국어](README.ko.md) · [Website](https://xng.sahen.site/)
 
-[![技術者倫理 遵守済み](https://img.shields.io/badge/%E6%8A%80%E8%A1%93%E8%80%85%E5%80%AB%E7%90%86-%E9%81%B5%E5%AE%88%E6%B8%88%E3%81%BF-0a0a0a?style=for-the-badge&labelColor=ffffff)](https://技術者倫理.com)
-
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="static/logo-wordmark-light.png">
@@ -22,7 +20,7 @@ RustXNG merges results from independent search providers into one ranked list, t
 | Metasearch | One ranked list merged from many providers, with per-engine status and suspension reporting. Pick the provider set with `--profile`. |
 | Content extraction | `/scrape`, `/crawl`, `/map` and `/extract` turn a page into Markdown, links, records and metadata. Optional page text on search results. |
 | Local index | Tantivy-backed index of your own crawl, plus a Wikipedia dump importer. Search it with no external provider requests. |
-| MCP | Read-only `search`, `read_page` and `scrape_page` tools over stdio or Streamable HTTP. |
+| MCP | Four read-only tools: `search`, `read_page`, `scrape_page` and `research` over stdio or Streamable HTTP. |
 | Privacy by default | Loopback binding, no phone-home, robots.txt (RFC 9309) respected, and public-address checks on every fetch and redirect. |
 | Operations | `/healthz`, `/readyz`, `/stats`, `/metrics`, plus `--check-config` and `--check-engines` for pre-flight validation. |
 
@@ -36,6 +34,8 @@ Requires Rust 1.89 or newer and a C build toolchain when you build from source.
 cargo install rustxng --locked
 ```
 
+To use PostgreSQL, MySQL, MariaDB, SQLite, MongoDB or Valkey as a search source, install with `cargo install rustxng --locked --features db-engines` and configure the backend. See [build options](docs/LIGHTWEIGHT.md).
+
 Verify the SHA-256 sidecar next to any downloaded asset before running it.
 
 **2. Or run the container.**
@@ -47,7 +47,7 @@ Use `latest` to follow stable releases, or pin a versioned tag such as `ghcr.io/
 
 ```bash
 docker run --rm -p 127.0.0.1:29483:29483 \
-  -e SEARXNG_PORT=29483 ghcr.io/rustxng/rustxng:latest \
+  ghcr.io/rustxng/rustxng:latest \
   --bind 0.0.0.0 --port 29483
 ```
 
@@ -75,9 +75,12 @@ curl --fail --get 'http://127.0.0.1:29483/search' \
 | `GET /crawl` | Bounded breadth-first walk that honours robots.txt and crawl delay. |
 | `GET /map` | Sitemap and seed-link URL listing for a site. |
 | `GET /extract` | JSON-LD, definition-list and table records from a page. |
+| `GET /research`, `POST /research` | Multi-stage research with source-grounded evidence and optional SSE or NDJSON streaming. |
 | `POST /mcp` | MCP Streamable HTTP transport, enabled with `mcp.http`. |
 | `GET /healthz`, `GET /readyz` | Liveness, and whether any source is configured. `/readyz` answers 503 when a profile can serve pages but cannot search. |
 | `GET /stats`, `GET /metrics` | Runtime metrics. |
+
+Official client SDKs for a running instance are available for [Rust (`RustXngClient`)](src/client.rs), [Python](sdk/python/README.md) and [TypeScript](sdk/typescript/README.md).
 
 Search options include `language`, `engines`, `include_domains`, `exclude_domains`, `time_range`, `include_raw_content=1` and `accept_language`. Add `strict_engines=1` when a client should get an error for an unknown engine name instead of SearXNG-compatible fallback behavior. Time filtering depends on provider support.
 
@@ -104,6 +107,7 @@ The MCP tools are read-only:
 - `search` returns up to 10 ranked results (5 by default) with snippets capped at 500 characters. `explain: true` adds score components and the query analysis when the response budget allows.
 - `read_page` returns page text for a URL that `search` returned in the same session, optionally narrowed by `query` to three relevant passages. Default 4,000 characters, `max_chars` up to 20,000, and `offset` / `next_offset` to continue.
 - `scrape_page` returns Markdown, metadata, links, records and a fingerprint from a `search` URL — the same fetch that `/scrape` serves.
+- `research` plans searches, reads and deduplicates sources, and can return grounded evidence at depth 2 or higher.
 
 MCP enforces serialized character and byte budgets. Supply both `tokenizer` (`cl100k_base` or `o200k_base`) and `max_payload_tokens` for an exact budget on serialized `structuredContent`; the JSON-RPC envelope and client framing are not counted. When the HTTP transport is exposed beyond loopback, set `mcp.auth_token` (clients send `Authorization: Bearer <token>`) or put it behind an authenticating proxy, and use `mcp.allowed_hosts` to restrict accepted `Host` values.
 
@@ -162,3 +166,5 @@ Merging many sources into one list raises hit rates, while single-index APIs lik
 RustXNG is licensed under [AGPL-3.0-or-later](LICENSE). It builds on SearXNG's design and engine behavior; upstream and third-party attribution is preserved in [NOTICE](NOTICE). Bug reports, ideas and pull requests are welcome through [Issues](https://github.com/RustXNG/RustXNG/issues), [Discussions](https://github.com/RustXNG/RustXNG/discussions) and [CONTRIBUTING.md](CONTRIBUTING.md); see also [GOVERNANCE.md](GOVERNANCE.md) and [MAINTAINERS.md](MAINTAINERS.md).
 
 A code license does not grant permission to collect or redistribute data from external search providers.
+
+[![技術者倫理 遵守済み](https://img.shields.io/badge/%E6%8A%80%E8%A1%93%E8%80%85%E5%80%AB%E7%90%86-%E9%81%B5%E5%AE%88%E6%B8%88%E3%81%BF-0a0a0a?style=for-the-badge&labelColor=ffffff)](https://技術者倫理.com)

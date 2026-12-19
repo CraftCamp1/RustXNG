@@ -2,8 +2,6 @@
 
 [English](README.md) · [日本語](README.ja.md) · [웹사이트](https://xng.sahen.site/)
 
-[![技術者倫理 遵守済み](https://img.shields.io/badge/%E6%8A%80%E8%A1%93%E8%80%85%E5%80%AB%E7%90%86-%E9%81%B5%E5%AE%88%E6%B8%88%E3%81%BF-0a0a0a?style=for-the-badge&labelColor=ffffff)](https://技術者倫理.com)
-
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="static/logo-wordmark-light.png">
@@ -22,7 +20,7 @@ RustXNG는 여러 검색 제공자의 결과를 하나의 순위 목록으로 �
 | 메타 검색 | 여러 검색원의 결과를 하나의 순위 목록으로 합치고, 검색원별 상태와 일시 중단을 함께 알려 줍니다. 검색원 구성은 `--profile`로 선택합니다. |
 | 본문 추출 | `/scrape`, `/crawl`, `/map`, `/extract`로 페이지를 Markdown, 링크, 구조화 레코드, 메타데이터로 변환합니다. 검색 결과에 본문을 붙일 수도 있습니다. |
 | 로컬 색인 | 직접 크롤링한 사이트를 Tantivy 색인으로 만들고 Wikipedia 덤프도 가져올 수 있습니다. 외부 검색 요청이 발생하지 않습니다. |
-| MCP | `search`, `read_page`, `scrape_page` 읽기 전용 도구를 stdio와 Streamable HTTP로 제공합니다. |
+| MCP | `search`, `read_page`, `scrape_page`, `research`의 읽기 전용 도구 4개를 stdio와 Streamable HTTP로 제공합니다. |
 | 기본 프라이버시 | 루프백에만 바인딩하고 외부로 정보를 보내지 않으며, robots.txt(RFC 9309)를 지키고 요청과 리디렉션마다 대상 주소를 검사합니다. |
 | 운영 | `/healthz`, `/readyz`, `/stats`, `/metrics`와 함께 사전 점검용 `--check-config`, `--check-engines`를 제공합니다. |
 
@@ -36,6 +34,8 @@ RustXNG는 여러 검색 제공자의 결과를 하나의 순위 목록으로 �
 cargo install rustxng --locked
 ```
 
+PostgreSQL, MySQL, MariaDB, SQLite, MongoDB 또는 Valkey를 검색 소스로 사용하려면 `cargo install rustxng --locked --features db-engines`로 설치하고 백엔드를 설정하세요. [빌드 옵션](docs/LIGHTWEIGHT.md)을 참고하세요.
+
 내려받은 파일은 실행 전에 함께 배포된 SHA-256 체크섬과 대조하세요.
 
 **2. 컨테이너로 실행하는 경우.**
@@ -47,7 +47,7 @@ cargo install rustxng --locked
 
 ```bash
 docker run --rm -p 127.0.0.1:29483:29483 \
-  -e SEARXNG_PORT=29483 ghcr.io/rustxng/rustxng:latest \
+  ghcr.io/rustxng/rustxng:latest \
   --bind 0.0.0.0 --port 29483
 ```
 
@@ -75,9 +75,12 @@ curl --fail --get 'http://127.0.0.1:29483/search' \
 | `GET /crawl` | robots.txt와 수집 지연을 지키며 범위를 제한한 너비 우선 크롤을 수행합니다. |
 | `GET /map` | 사이트의 사이트맵과 시드 링크 URL 목록을 반환합니다. |
 | `GET /extract` | 페이지에서 JSON-LD, 정의 목록, 표 레코드를 추출합니다. |
+| `GET /research`, `POST /research` | 여러 단계로 조사해 출처에 근거한 증거를 수집합니다. 진행 상황을 SSE 또는 NDJSON으로 스트리밍할 수 있습니다. |
 | `POST /mcp` | MCP Streamable HTTP 전송입니다. `mcp.http`로 활성화합니다. |
 | `GET /healthz`, `GET /readyz` | 동작 확인과 검색원 구성 여부 확인. `/readyz`는 페이지는 제공하지만 검색은 불가능한 구성에서 503을 반환합니다. |
 | `GET /stats`, `GET /metrics` | 런타임 지표. |
+
+실행 중인 RustXNG에 연결하는 공식 SDK는 [Rust(`RustXngClient`)](src/client.rs), [Python](sdk/python/README.md), [TypeScript](sdk/typescript/README.md)로 제공됩니다.
 
 검색 매개변수로는 `language`, `engines`, `include_domains`, `exclude_domains`, `time_range`, `include_raw_content=1`, `accept_language`를 사용할 수 있습니다. 알 수 없는 검색원 이름을 오류로 처리하려면 `strict_engines=1`을 지정하세요. 기본값은 SearXNG 호환 대체 동작입니다. 기간 필터는 제공자 지원 여부에 따라 달라집니다.
 
@@ -104,6 +107,7 @@ MCP 도구는 읽기 전용입니다.
 - `search`: 순위순으로 최대 10개(기본 5개)를 반환하며 발췌문은 결과당 500자로 제한됩니다. `explain: true`를 지정하면 응답 크기 한도 안에서 점수 내역과 검색어 분석을 반환합니다.
 - `read_page`: 같은 세션의 `search`가 반환한 URL의 본문을 반환합니다. `query`를 지정하면 추출된 본문에서 관련 구절 최대 3개로 좁힙니다. 기본 4,000자, `max_chars`는 최대 20,000자이며 `offset`과 `next_offset`으로 이어서 읽습니다.
 - `scrape_page`: `search`가 반환한 URL에서 Markdown, 메타데이터, 링크, 레코드, 핑거프린트를 반환합니다. `/scrape`와 같은 수집 경로입니다.
+- `research`: 검색을 계획하고 여러 출처를 읽어 중복을 제거합니다. 깊이가 2 이상이면 출처에 근거한 증거도 반환할 수 있습니다.
 
 MCP는 직렬화된 문자 수와 바이트 수 한도를 적용합니다. 직렬화된 `structuredContent`에 토큰 한도를 정확히 적용하려면 `tokenizer`(`cl100k_base` 또는 `o200k_base`)와 `max_payload_tokens`를 함께 지정하세요. JSON-RPC 외피와 클라이언트 측 구성은 계산에 포함되지 않습니다. HTTP 전송을 루프백 밖에 노출할 때는 `mcp.auth_token`을 설정해 `Authorization: Bearer <token>`을 요구하거나 인증 프록시 뒤에 두고, 허용할 `Host` 값은 `mcp.allowed_hosts`로 제한하세요.
 
@@ -162,3 +166,5 @@ rustxng --config my-settings.toml
 RustXNG는 [AGPL-3.0-or-later](LICENSE) 라이선스로 제공됩니다. SearXNG의 설계와 엔진 동작을 바탕으로 했으며, 상류와 제3자 출처 표시는 [NOTICE](NOTICE)에 남아 있습니다. 버그 제보와 제안, 풀 리퀘스트는 [Issues](https://github.com/RustXNG/RustXNG/issues)와 [Discussions](https://github.com/RustXNG/RustXNG/discussions)에서 받습니다. 절차는 [CONTRIBUTING.md](CONTRIBUTING.md)를, 운영 구조는 [GOVERNANCE.md](GOVERNANCE.md)와 [MAINTAINERS.md](MAINTAINERS.md)를 참고하세요.
 
 코드 라이선스가 외부 검색 제공자의 데이터를 수집하거나 재배포할 권한을 주는 것은 아닙니다.
+
+[![技術者倫理 遵守済み](https://img.shields.io/badge/%E6%8A%80%E8%A1%93%E8%80%85%E5%80%AB%E7%90%86-%E9%81%B5%E5%AE%88%E6%B8%88%E3%81%BF-0a0a0a?style=for-the-badge&labelColor=ffffff)](https://技術者倫理.com)
