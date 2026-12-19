@@ -7,15 +7,13 @@
 //! * predicates `[@attr]`, `[@attr="v"]`, `[contains(@attr, "v")]`,
 //!   `[1]`, `[last()]` (also on a parenthesised path: `(./a/@href)[last()]`)
 //! * terminals `/@attr` and `/text()`, otherwise the element text is used
-//! * value functions `concat(...)`, `substring-before(expr, "s")`,
-//!   `substring-after(expr, "s")`
 //!
 //! Anything else is rejected with an error, never silently mis-parsed.
 
 use std::collections::HashSet;
 use std::hash::Hash;
 
-use scraper::{ElementRef, Html, Selector};
+use scraper::{ElementRef, Html};
 
 use crate::engine::xml::{XmlDocument, XmlElement};
 
@@ -467,137 +465,6 @@ fn unquote(value: &str) -> String {
         .to_string()
 }
 
-/// Evaluate one of the value functions upstream supports on fields:
-/// `concat(...)`, `substring-before(path, "s")`, `substring-after(path, "s")`
-/// or a plain path. Returns the first value, like upstream's `query()[0]`.
-pub fn evaluate_first(root: &Html, expression: &str) -> Option<String> {
-    evaluate_value(root, expression.trim())
-}
-
-/// Like `evaluate_first`, but relative to a result element.
-pub fn evaluate_in(context: ElementRef<'_>, expression: &str) -> Option<String> {
-    let expression = expression.trim();
-    if let Some(rest) = expression.strip_prefix("concat(") {
-        let rest = rest.strip_suffix(')')?;
-        let mut output = String::new();
-        let mut remainder = rest;
-        loop {
-            let (argument, tail) = split_first_argument(remainder)?;
-            output.push_str(&evaluate_in(context, &argument).unwrap_or_default());
-            if tail.trim().is_empty() {
-                break;
-            }
-            remainder = tail;
-        }
-        return Some(output);
-    }
-    if let Some(rest) = expression
-        .strip_prefix("substring-after(")
-        .or_else(|| expression.strip_prefix("substring-before("))
-    {
-        let after = expression.starts_with("substring-after(");
-        let rest = rest.strip_suffix(')')?;
-        let (path, needle) = split_call_arguments(rest).ok()?;
-        let value = evaluate_in(context, &path)?;
-        let needle = unquote(&needle);
-        if after {
-            return value.split_once(&needle).map(|(_, tail)| tail.to_string());
-        }
-        return value.split_once(&needle).map(|(head, _)| head.to_string());
-    }
-    if expression.len() >= 2 {
-        let bytes = expression.as_bytes();
-        if (bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"')
-            || (bytes[0] == b'\'' && bytes[bytes.len() - 1] == b'\'')
-        {
-            return Some(expression[1..expression.len() - 1].to_string());
-        }
-    }
-    let xpath = XPath::parse(expression).ok()?;
-    xpath
-        .select_in(context)
-        .into_iter()
-        .map(|node| node.text())
-        .find(|value| !value.is_empty())
-}
-
-fn evaluate_value(root: &Html, expression: &str) -> Option<String> {
-    let expression = expression.trim();
-    // A quoted string literal is a value of its own (used inside concat()).
-    if expression.len() >= 2 {
-        let bytes = expression.as_bytes();
-        if (bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"')
-            || (bytes[0] == b'\'' && bytes[bytes.len() - 1] == b'\'')
-        {
-            return Some(expression[1..expression.len() - 1].to_string());
-        }
-    }
-    if let Some(rest) = expression.strip_prefix("concat(") {
-        let rest = rest.strip_suffix(')')?;
-        let mut arguments = Vec::new();
-        let mut remainder = rest;
-        loop {
-            let (argument, tail) = split_first_argument(remainder)?;
-            arguments.push(argument);
-            if tail.trim().is_empty() {
-                break;
-            }
-            remainder = tail;
-        }
-        let mut output = String::new();
-        for argument in arguments {
-            output.push_str(&evaluate_value(root, &argument).unwrap_or_default());
-        }
-        return Some(output);
-    }
-    if let Some(rest) = expression
-        .strip_prefix("substring-after(")
-        .or_else(|| expression.strip_prefix("substring-before("))
-    {
-        let after = expression.starts_with("substring-after(");
-        let rest = rest.strip_suffix(')')?;
-        let (path, needle) = split_call_arguments(rest).ok()?;
-        let value = evaluate_value(root, &path)?;
-        let needle = unquote(&needle);
-        if after {
-            return value.split_once(&needle).map(|(_, tail)| tail.to_string());
-        }
-        return value.split_once(&needle).map(|(head, _)| head.to_string());
-    }
-    let xpath = XPath::parse(expression).ok()?;
-    xpath
-        .select(root)
-        .into_iter()
-        .map(|node| node.text())
-        .find(|value| !value.is_empty())
-}
-
-fn split_first_argument(text: &str) -> Option<(String, &str)> {
-    let mut depth = 0usize;
-    let mut quote: Option<char> = None;
-    for (index, character) in text.char_indices() {
-        match quote {
-            Some(active) if character == active => quote = None,
-            Some(_) => {}
-            None => match character {
-                '\'' | '"' => quote = Some(character),
-                '(' => depth += 1,
-                ')' => depth = depth.saturating_sub(1),
-                ',' if depth == 0 => {
-                    return Some((text[..index].to_string(), &text[index + 1..]));
-                }
-                _ => {}
-            },
-        }
-    }
-    Some((text.to_string(), ""))
-}
-
-/// Compile a CSS selector for the fast paths (results containers).
-pub fn selector(css: &str) -> Result<Selector, String> {
-    Selector::parse(css).map_err(|error| format!("bad selector {css:?}: {error:?}"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -662,18 +529,6 @@ mod tests {
         };
         let snippet = XPath::parse("./p[@class=\"s\"]").unwrap();
         assert_eq!(snippet.select_in(first).len(), 1);
-    }
-
-    #[test]
-    fn value_functions_are_supported() {
-        let html = document();
-        assert_eq!(
-            evaluate_first(
-                &html,
-                "concat('https://', substring-after(//div[@class=\"other\"]/a/@href, '://'))"
-            ),
-            Some("https://third.example".to_string())
-        );
     }
 
     #[test]

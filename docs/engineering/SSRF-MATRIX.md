@@ -47,7 +47,6 @@
 | 構造化データ API（`src/official.rs:293`） | 検索後の公式サイト解決 | `Network::fetch`（経路 1 と同じ） | 検証付き。エンドポイントは定数 |
 | 天気 answerer（`src/answerers/weather.rs:142`） | キーワード応答 | `Network::fetch` | 検証付き。エンドポイントは定数 |
 | オートコンプリート（`src/autocomplete.rs:56`） | `/autocompleter` | `Network::fetch` | 検証付き。バックエンドは設定または定数 |
-| 出口ノード確認プラグイン（`src/plugins/tor_check.rs:71`） | キーワード応答 | `Network::fetch` | 検証付き。エンドポイントは定数 |
 | 調査用 LLM（`src/research/planner.rs`） | `/research` | 事業者設定の `base_url`。リダイレクト無効（`Policy::none()`）、応答上限 4 MiB | 免除（設定済みエンドポイント）。利用者入力は URL にならない |
 | 埋め込み（`src/aggregator.rs`） | 意味検索のランキング | 事業者設定の `embedding_url`。リダイレクト無効（`Policy::none()`）、応答上限 16 MiB | 免除（設定済みエンドポイント） |
 | 文献データベースの補助 HTTP（`src/engines/pubmed.rs`） | オフラインエンジン | 2 回の E-utilities リクエストを `Network::fetch` に通す（経路 1 と同じ検証） | 検証付き。エンドポイントは定数 |

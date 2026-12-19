@@ -62,7 +62,7 @@ python3 tools/provider_inventory.py   # docs/providers.csv を更新
 
 | 上流 | 状態 |
 | --- | --- |
-| プラグイン 12 種 | 11 移植済み（hostnames / tracker_url_remover / time_zone / calculator / hash / oa_doi / self_info / unit_converter / ahmia_filter / tor_check / infinite_scroll） |
+| プラグイン 12 種 | 8 移植済み（hostnames / tracker_url_remover / time_zone / calculator / hash / oa_doi / self_info / unit_converter） |
 | アンサーラー | statistics / random / weather |
 | favicons | 実装（`/favicon_proxy`、キャッシュ付き） |
 | i18n（UI 翻訳） | 未提供。UI は単一テンプレートで、`src/locales.rs` のロケール一覧（57）だけを提供する。翻訳カタログは 2026-11-17 に削除 |

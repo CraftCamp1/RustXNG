@@ -91,7 +91,7 @@ curl --fail --get 'http://127.0.0.1:29483/search' \
 | **UI** | 単一テーマ（simple 相当）のみ。上流のテンプレート・テーマ資産とマークアップは非互換 |
 | **i18n** | ロケール一覧は 57（上流は 60）。UI の翻訳カタログは未提供（単一テンプレート） |
 | **`/stats`** | 表示形式が上流と異なる（HTML の内容・`/stats/errors` の形） |
-| **サブシステム** | プラグイン 11 / 上流 12、favicon は上流の resolver 方式ではない |
+| **サブシステム** | プラグイン 8 / 上流 12、favicon は上流の resolver 方式ではない |
 | **キャッシュ** | メモリ内（TTL + LRU）と Valkey / Redis の両方に対応 |
 | **botdetection** | 信頼プロキシの XFF 解決、IP 制限のスライディング窓、リンクトークン、429 応答 |
 | **DB 直結エンジン** | PostgreSQL、MySQL、MariaDB、SQLite、MongoDB、Valkey はオプションの `db-engines` で利用可能。接続先の設定が必要 |

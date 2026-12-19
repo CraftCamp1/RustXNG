@@ -640,15 +640,8 @@ impl Network {
         cache: Option<&Cache>,
         proxy: Option<&str>,
     ) -> Result<EngineResponse, NetworkError> {
-        self.fetch_inner(
-            request,
-            timeout,
-            cache,
-            proxy,
-            Some(ENGINE_MAX_BODY_BYTES),
-            false,
-        )
-        .await
+        self.fetch_inner(request, timeout, cache, proxy, ENGINE_MAX_BODY_BYTES, false)
+            .await
     }
 
     /// Fetch an uncached image with a body limit.
@@ -658,7 +651,7 @@ impl Network {
         timeout: Duration,
         max_bytes: usize,
     ) -> Result<EngineResponse, NetworkError> {
-        self.fetch_inner(request, timeout, None, None, Some(max_bytes), true)
+        self.fetch_inner(request, timeout, None, None, max_bytes, true)
             .await
     }
 
@@ -668,7 +661,7 @@ impl Network {
         timeout: Duration,
         cache: Option<&Cache>,
         proxy: Option<&str>,
-        max_bytes: Option<usize>,
+        max_bytes: usize,
         media: bool,
     ) -> Result<EngineResponse, NetworkError> {
         let mut deadline = tokio::time::Instant::now() + timeout;
@@ -865,7 +858,7 @@ impl Network {
         client: reqwest::Client,
         request: &EngineRequest,
         timeout: Duration,
-        max_bytes: Option<usize>,
+        max_bytes: usize,
         revalidation: Option<&Revalidation>,
     ) -> Result<EngineResponse, NetworkError> {
         let method = match request.method {
@@ -932,26 +925,17 @@ impl Network {
                     headers.insert(name.as_str().to_lowercase(), value.to_string());
                 }
             }
-            let body = if let Some(limit) = max_bytes {
-                let mut body = Vec::new();
-                while let Some(chunk) = response
-                    .chunk()
-                    .await
-                    .map_err(|error| NetworkError::Transport(error.without_url().to_string()))?
-                {
-                    if chunk.len() > limit - body.len() {
-                        return Err(NetworkError::TooLarge(limit));
-                    }
-                    body.extend_from_slice(&chunk);
+            let mut body = Vec::new();
+            while let Some(chunk) = response
+                .chunk()
+                .await
+                .map_err(|error| NetworkError::Transport(error.without_url().to_string()))?
+            {
+                if chunk.len() > max_bytes - body.len() {
+                    return Err(NetworkError::TooLarge(max_bytes));
                 }
-                body
-            } else {
-                response
-                    .bytes()
-                    .await
-                    .map_err(|error| NetworkError::Transport(error.without_url().to_string()))?
-                    .to_vec()
-            };
+                body.extend_from_slice(&chunk);
+            }
             Ok(EngineResponse {
                 status,
                 final_url,

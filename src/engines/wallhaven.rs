@@ -150,11 +150,10 @@ fn is_http_url(url: &str) -> bool {
 fn humanize_bytes(mut size: f64) -> String {
     const SUFFIX: [&str; 5] = ["B ", "KB", "MB", "GB", "TB"];
     let mut position = 0usize;
-    while size > 1024.0 && position < SUFFIX.len() {
+    while size > 1024.0 && position < SUFFIX.len() - 1 {
         position += 1;
         size /= 1024.0;
     }
-    let position = position.min(SUFFIX.len() - 1);
     format!("{size:.2} {}", SUFFIX[position])
 }
 
