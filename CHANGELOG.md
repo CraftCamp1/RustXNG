@@ -3,6 +3,13 @@
 
 このファイルの形式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に従います。バージョニング方針は本文末尾の「セマンティックバージョニング」を参照してください。
 
+## [1.0.0-rc.1] - 2026-12-19
+
+### Release Candidate
+
+* **First v1.0.0 Release Candidate:** Freezes the HTTP API (`docs/openapi.yaml`), MCP Streamable HTTP & stdio contracts, configuration schema (`settings_schema_version = 1`), Python/TypeScript/Rust SDK surfaces, production deployment kit (`deploy/`), and supply-chain attestation pipeline (CycloneDX SBOM, `SHA256SUMS`, SLSA provenance) ahead of v1.0.0 GA.
+* **Verified Offline Quality & Performance Baseline:** All 15 regression floors in `bench/harness/run.py` pass on the release binary (p50 0.58 ms, 2,528 RPS at C=16, 31.9 MiB RSS, nDCG@10 0.9173 across EN/JA/KO, 1.00 citation/conflict accuracy, 0.9737 extraction retention with 0.00 noise).
+
 ## [0.95.1] - 2026-12-19
 
 ### Security & Hardening
