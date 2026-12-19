@@ -1,10 +1,8 @@
 /**
  * Types for the RustXNG HTTP API.
  *
- * Field names match the wire format of `docs/openapi.yaml` exactly. Response
- * objects carry an index signature so unknown fields from newer servers
- * (including the v0.50/v0.60/v0.70 additions) survive without breaking the
- * client.
+ * Response objects preserve wire fields, including fields from newer servers.
+ * Budget metadata is also available through camel-case aliases.
  */
 
 /** Per-signal ranking contributions (`/search?explain=1`, v0.50+). */
@@ -18,6 +16,8 @@ export interface ScoreBreakdown {
   page_factor: number;
   authority: number;
   language: number;
+  embedding?: number;
+  site_promotion?: number;
 }
 
 /** An engine the server rests temporarily, with the reason. */
@@ -64,6 +64,8 @@ export interface SearchResponse {
   suggestions?: string[];
   unresponsive_engines?: string[][];
   suspended_engines?: SuspendedEngine[];
+  truncated_by_budget?: boolean;
+  truncatedByBudget?: boolean;
   [key: string]: unknown;
 }
 
@@ -110,6 +112,8 @@ export interface ScrapeResult {
   records?: ExtractedRecord[];
   raw?: string;
   fingerprint?: string;
+  truncated_by_budget?: boolean;
+  truncatedByBudget?: boolean;
   [key: string]: unknown;
 }
 
@@ -117,6 +121,8 @@ export interface ScrapeResult {
 export interface ScrapeBatchReport {
   results: ScrapeResult[];
   elapsed_ms?: number;
+  truncated_by_budget?: boolean;
+  truncatedByBudget?: boolean;
   [key: string]: unknown;
 }
 
@@ -162,6 +168,8 @@ export interface CrawlReport {
   truncated: boolean;
   elapsed_ms?: number;
   errors?: string[];
+  truncated_by_budget?: boolean;
+  truncatedByBudget?: boolean;
   [key: string]: unknown;
 }
 
@@ -214,11 +222,27 @@ export interface EvidenceBundle {
   [key: string]: unknown;
 }
 
+export interface BudgetUsage {
+  elapsed_ms: number;
+  requests_used: number;
+  max_requests: number;
+  tokens_used: number;
+  max_tokens: number | null;
+  budget_exhausted: boolean;
+}
+
 /** Answer of `GET|POST /research`: evidence bundle plus optional report. */
 export interface ResearchReport extends EvidenceBundle {
   report: string | null;
   llm_used: boolean;
   elapsed_ms?: number;
+  status?: "complete" | "partial" | "cancelled";
+  truncated?: boolean;
+  stop_reason?: string;
+  stopReason?: string;
+  budget_usage?: BudgetUsage;
+  budgetUsage?: BudgetUsage;
+  evidence?: Record<string, unknown>;
   [key: string]: unknown;
 }
 
@@ -236,9 +260,8 @@ export type Health = "OK";
 
 /**
  * One parsed SSE frame of a research stream. `data` is the decoded JSON value
- * when the payload parses, otherwise the raw string. Current server events:
- * `query`, `source`, `report`, `done`, `error`; the default event name per the
- * SSE specification is `message`.
+ * for `stage`, `query`, `source`, `evidence`, and `warning`. A `done`
+ * event carries the report. Other events may carry raw text.
  */
 export interface ResearchEvent {
   event: string;
@@ -286,6 +309,15 @@ export interface SearchOptions {
   /** v0.60+: payload token budget. */
   max_tokens?: number;
   include_raw_content?: boolean;
+  maxResults?: number;
+  includeDomains?: string | string[];
+  excludeDomains?: string | string[];
+  strictEngines?: boolean;
+  full?: boolean;
+  strategy?: "parallel" | "staged";
+  timeoutLimit?: number;
+  locale?: string;
+  acceptLanguage?: string;
 }
 
 /** Query parameters of `scrape()`. */
@@ -298,6 +330,8 @@ export interface ScrapeOptions {
   if_none_match?: string;
   tokenizer?: string;
   max_tokens?: number;
+  chunkTokens?: number;
+  chunkOverlap?: number;
 }
 
 /** Body fields of `scrapeBatch()` (urls are passed positionally). */
@@ -314,6 +348,9 @@ export interface CrawlOptions {
   include_paths?: string | string[];
   exclude_paths?: string | string[];
   accept_language?: string;
+  includeChunks?: boolean;
+  tokenizer?: string;
+  maxTokens?: number;
 }
 
 /** Query parameters of `map()`. */
@@ -340,4 +377,5 @@ export interface ResearchOptions {
   max_tokens?: number;
   tokenizer?: string;
   queries?: string[];
+  includeEvidence?: boolean;
 }

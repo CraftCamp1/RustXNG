@@ -14,6 +14,7 @@ export {
 } from "./client.js";
 
 export type {
+  BudgetUsage,
   ClientOptions,
   CrawlOptions,
   CrawlReport,

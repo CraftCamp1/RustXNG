@@ -34,12 +34,7 @@ def _build(cls: type, data: Mapping[str, Any]) -> Any:
 
 @dataclass
 class ScoreBreakdown:
-    """Per-signal ranking contributions of one result.
-
-    Returned by ``/search?explain=1`` (v0.50+); the server-side total is
-    ``(position + relevance + agreement + text_match + freshness
-    - spam_penalty) * page_factor + authority + language``.
-    """
+    """Ranking contributions returned by ``/search?explain=1``."""
 
     position: float = 0.0
     relevance: float = 0.0
@@ -51,6 +46,8 @@ class ScoreBreakdown:
     authority: float = 0.0
     language: float = 0.0
     extra: dict[str, Any] = field(default_factory=dict)
+    embedding: float = 0.0
+    site_promotion: float = 0.0
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
@@ -111,6 +108,7 @@ class SearchResponse:
     unresponsive_engines: list[list[str]] = field(default_factory=list)
     suspended_engines: list[SuspendedEngine] = field(default_factory=list)
     extra: dict[str, Any] = field(default_factory=dict)
+    truncated_by_budget: bool = False
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
@@ -172,6 +170,7 @@ class ScrapeResult:
     raw: str | None = None
     fingerprint: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
+    truncated_by_budget: bool = False
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
@@ -187,6 +186,7 @@ class ScrapeBatchReport:
     results: list[ScrapeResult] = field(default_factory=list)
     elapsed_ms: int | None = None
     extra: dict[str, Any] = field(default_factory=dict)
+    truncated_by_budget: bool = False
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
@@ -248,6 +248,7 @@ class CrawlReport:
     elapsed_ms: int | None = None
     errors: list[str] = field(default_factory=list)
     extra: dict[str, Any] = field(default_factory=dict)
+    truncated_by_budget: bool = False
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
@@ -340,6 +341,21 @@ class EvidenceBundle:
 
 
 @dataclass
+class BudgetUsage:
+    elapsed_ms: int = 0
+    requests_used: int = 0
+    max_requests: int = 0
+    tokens_used: int = 0
+    max_tokens: int | None = None
+    budget_exhausted: bool = False
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
+        return _build(cls, data)
+
+
+@dataclass
 class ResearchReport:
     """Answer of ``GET|POST /research``: evidence bundle plus optional report."""
 
@@ -350,11 +366,18 @@ class ResearchReport:
     llm_used: bool = False
     elapsed_ms: int | None = None
     extra: dict[str, Any] = field(default_factory=dict)
+    status: str | None = None
+    truncated: bool = False
+    stop_reason: str | None = None
+    budget_usage: BudgetUsage | None = None
+    evidence: dict[str, Any] | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
         known, extra = _split(cls, data)
         known["sources"] = [ResearchSource.from_dict(item) for item in known.get("sources", [])]
+        if isinstance(known.get("budget_usage"), Mapping):
+            known["budget_usage"] = BudgetUsage.from_dict(known["budget_usage"])
         return cls(**known, extra=extra)
 
 

@@ -9,6 +9,7 @@ from .client import (
     RustXNGTimeoutError,
 )
 from .types import (
+    BudgetUsage,
     CrawledPage,
     CrawlReport,
     EvidenceBundle,
@@ -32,6 +33,7 @@ __version__ = "0.70.1"  # x-release-please-version
 __all__ = [
     "DEFAULT_BASE_URL",
     "DEFAULT_TIMEOUT",
+    "BudgetUsage",
     "CrawledPage",
     "CrawlReport",
     "EvidenceBundle",
