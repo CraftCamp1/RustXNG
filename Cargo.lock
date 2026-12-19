@@ -2169,20 +2169,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "postgres"
-version = "0.19.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e1a55372887678206509240ec3c7dccea84d15752ed5a08a5c39ab7c73726def"
-dependencies = [
- "bytes",
- "fallible-iterator 0.2.0",
- "futures-util",
- "log",
- "tokio",
- "tokio-postgres",
-]
-
-[[package]]
 name = "postgres-protocol"
 version = "0.6.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2724,7 +2710,6 @@ dependencies = [
  "mongodb",
  "mysql",
  "percent-encoding",
- "postgres",
  "quick-xml",
  "regex",
  "reqwest",
@@ -2742,6 +2727,7 @@ dependencies = [
  "thiserror",
  "tiktoken",
  "tokio",
+ "tokio-postgres",
  "toml",
  "tower",
  "tower-http 0.7.1",

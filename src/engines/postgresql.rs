@@ -33,7 +33,7 @@ const DEFAULTS: EngineDefaults = EngineDefaults {
 /// A PostgreSQL connection description.
 pub struct Postgresql {
     meta: EngineMeta,
-    permits: Arc<Semaphore>,
+    permits: Semaphore,
     host: String,
     port: u16,
     database: String,
@@ -64,7 +64,7 @@ impl Postgresql {
         let limit = meta.opt_i64("limit").unwrap_or(10).max(1);
         Ok(Arc::new(Self {
             meta,
-            permits: Arc::new(Semaphore::new(4)),
+            permits: Semaphore::new(4),
             host,
             port,
             database,
@@ -75,13 +75,17 @@ impl Postgresql {
         }))
     }
 
-    fn config(&self) -> postgres::Config {
-        let timeout = self.meta.timeout.max(Duration::from_millis(100));
+    fn timeout(&self) -> Duration {
+        self.meta.timeout.max(Duration::from_millis(100))
+    }
+
+    fn config(&self) -> tokio_postgres::Config {
+        let timeout = self.timeout();
         let milliseconds = timeout.as_millis().max(1).min(u128::from(i32::MAX as u32));
         let keepalive =
             Duration::from_secs(timeout.as_secs() + u64::from(timeout.subsec_nanos() > 0));
         let options = format!("-c statement_timeout={milliseconds} -c lock_timeout={milliseconds}");
-        let mut config = postgres::Config::new();
+        let mut config = tokio_postgres::Config::new();
         config
             .host(&self.host)
             .port(self.port)
@@ -126,23 +130,25 @@ impl Engine for Postgresql {
         let offset = i64::from(pageno.saturating_sub(1)) * self.limit;
         let statement = format!("{} LIMIT {} OFFSET {}", self.query_str, self.limit, offset);
         // Fail fast rather than queueing another blocking thread behind a stuck database.
-        let permit =
-            self.permits.clone().try_acquire_owned().map_err(|_| {
-                EngineError::Message("postgresql: too many concurrent queries".into())
-            })?;
+        let _permit = self
+            .permits
+            .try_acquire()
+            .map_err(|_| EngineError::Message("postgresql: too many concurrent queries".into()))?;
         let config = self.config();
         let text = query.query_text();
-        let (sender, receiver) = std::sync::mpsc::channel();
-        // The blocking client has no read deadline, so a peer that acknowledges
-        // packets and stays silent is cut off here. The worker keeps its permit
-        // until the socket closes, which bounds the stranded threads to four.
-        std::thread::spawn(move || {
-            let _permit = permit;
-            let _ = sender.send(run_query(&config, &statement, &text));
-        });
-        let rows = receiver
-            .recv_timeout(self.meta.timeout.max(Duration::from_millis(100)))
-            .map_err(|_| EngineError::Message("postgresql: query timed out".into()))??;
+        let timeout = self.timeout();
+        // A private runtime on its own thread: this method may run inside a
+        // Tokio worker, where blocking on a nested runtime is not allowed.
+        let rows = std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .name("postgresql-query".into())
+                .spawn_scoped(scope, || run_query(&config, &statement, &text, timeout))
+                .map_err(|error| {
+                    EngineError::Message(format!("postgresql: cannot start query worker: {error}"))
+                })?
+                .join()
+                .map_err(|_| EngineError::Message("postgresql: query worker panicked".into()))?
+        })?;
         Ok(rows
             .into_iter()
             .enumerate()
@@ -151,33 +157,53 @@ impl Engine for Postgresql {
     }
 }
 
+/// Runs one statement under a hard deadline covering connect and read.
+///
+/// Dropping the runtime on expiry closes the socket, so a peer that accepts
+/// the connection and then stays silent cannot strand the worker.
 fn run_query(
-    config: &postgres::Config,
+    config: &tokio_postgres::Config,
     statement: &str,
     text: &str,
+    timeout: Duration,
 ) -> Result<Vec<BTreeMap<String, String>>, EngineError> {
-    let mut client = config
-        .connect(postgres::NoTls)
-        .map_err(|error| EngineError::Message(format!("postgresql: cannot connect: {error}")))?;
-    let rows = client
-        .query(statement, &[&text])
-        .map_err(|error| EngineError::Message(format!("postgresql: query failed: {error}")))?;
-    Ok(rows
-        .iter()
-        .map(|row| {
-            row.columns()
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| EngineError::Message(format!("postgresql: runtime: {error}")))?;
+    runtime.block_on(async {
+        tokio::time::timeout(timeout, async {
+            let (client, connection) =
+                config
+                    .connect(tokio_postgres::NoTls)
+                    .await
+                    .map_err(|error| {
+                        EngineError::Message(format!("postgresql: cannot connect: {error}"))
+                    })?;
+            tokio::spawn(connection);
+            let rows = client.query(statement, &[&text]).await.map_err(|error| {
+                EngineError::Message(format!("postgresql: query failed: {error}"))
+            })?;
+            Ok(rows
                 .iter()
-                .enumerate()
-                .map(|(column_index, column)| {
-                    let value = row
-                        .try_get::<usize, Option<String>>(column_index)
-                        .unwrap_or(None)
-                        .unwrap_or_default();
-                    (column.name().to_string(), value)
+                .map(|row| {
+                    row.columns()
+                        .iter()
+                        .enumerate()
+                        .map(|(column_index, column)| {
+                            let value = row
+                                .try_get::<usize, Option<String>>(column_index)
+                                .unwrap_or(None)
+                                .unwrap_or_default();
+                            (column.name().to_string(), value)
+                        })
+                        .collect()
                 })
-                .collect()
+                .collect())
         })
-        .collect())
+        .await
+        .map_err(|_| EngineError::Message("postgresql: query timed out".into()))?
+    })
 }
 
 /// One row as a key/value result (upstream KeyValue result type).
@@ -234,48 +260,72 @@ mod tests {
         assert!(engine.is_offline());
     }
 
-    #[test]
-    fn sub_second_timeouts_keep_whole_second_keepalives() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    fn settings_for(port: u16, timeout: f64) -> EngineConfig {
         let mut settings = config();
-        settings.timeout = Some(0.2);
-        settings.extra.insert(
-            "port".into(),
-            toml::Value::Integer(i64::from(listener.local_addr().unwrap().port())),
-        );
-        let engine = Postgresql::from_config(&settings).expect("engine");
-        // Closing at once leaves only the socket setup to fail.
-        let closer = std::thread::spawn(move || drop(listener.accept()));
-        let error = engine
-            .config()
-            .connect(postgres::NoTls)
-            .err()
-            .expect("a closed peer never completes the handshake")
-            .to_string();
-        closer.join().unwrap();
-        assert!(!error.contains("Invalid argument"), "{error}");
+        settings.timeout = Some(timeout);
+        settings
+            .extra
+            .insert("port".into(), toml::Value::Integer(i64::from(port)));
+        settings
     }
 
     #[test]
-    fn a_silent_peer_cannot_outlast_the_engine_timeout() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut settings = config();
-        settings.timeout = Some(0.3);
-        settings.extra.insert(
-            "port".into(),
-            toml::Value::Integer(i64::from(listener.local_addr().unwrap().port())),
+    fn sub_second_timeouts_keep_whole_second_keepalives() {
+        let engine = Postgresql::from_config(&settings_for(1, 0.2)).expect("engine");
+        let config = engine.config();
+        assert_eq!(config.get_keepalives_idle(), Duration::from_secs(1));
+        assert_eq!(
+            config.get_keepalives_interval(),
+            Some(Duration::from_secs(1))
         );
-        let engine = Postgresql::from_config(&settings).expect("engine");
-        let holder = std::thread::spawn(move || {
-            let accepted = listener.accept().map(|(stream, _)| stream);
-            std::thread::sleep(Duration::from_secs(3));
-            drop(accepted);
+        // The socket options are applied on connect: refusal must not be EINVAL.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let engine =
+            Postgresql::from_config(&settings_for(listener.local_addr().unwrap().port(), 0.2))
+                .expect("engine");
+        let closer = std::thread::spawn(move || drop(listener.accept()));
+        let error = runtime
+            .block_on(engine.config().connect(tokio_postgres::NoTls))
+            .err()
+            .expect("a closed peer never completes the handshake");
+        closer.join().unwrap();
+        assert!(
+            !format!("{error:?}").contains("Invalid argument"),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn silent_peers_time_out_and_release_every_permit() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let engine =
+            Postgresql::from_config(&settings_for(listener.local_addr().unwrap().port(), 0.3))
+                .expect("engine");
+        let held = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let keeper = held.clone();
+        // Detached on purpose: it blocks in accept once the test is done.
+        std::thread::spawn(move || {
+            while let Ok((stream, _)) = listener.accept() {
+                keeper.lock().unwrap().push(stream);
+            }
         });
         let query = Query::parse("rust", &crate::engine::EngineRegistry::default(), &[]);
-        let started = std::time::Instant::now();
-        assert!(engine.search_offline(&query, 1).is_err());
-        assert!(started.elapsed() < Duration::from_secs(2));
-        holder.join().unwrap();
+        // More attempts than permits: a leaked permit would turn the last into
+        // "too many concurrent queries".
+        for _ in 0..6 {
+            let started = std::time::Instant::now();
+            let error = match engine.search_offline(&query, 1) {
+                Err(EngineError::Message(message)) => message,
+                other => panic!("expected an error, got {other:?}"),
+            };
+            assert_eq!(error, "postgresql: query timed out");
+            assert!(started.elapsed() < Duration::from_secs(2));
+            assert_eq!(engine.permits.available_permits(), 4);
+        }
     }
 
     #[test]

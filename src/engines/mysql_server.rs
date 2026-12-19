@@ -148,7 +148,7 @@ impl SqlConnection {
         let body = rest.trim_start();
         // MySQL honours one hint block only, so extend an existing one.
         if let Some(existing) = body.strip_prefix("/*+") {
-            format!("{head} /*+ {hint}{existing}")
+            format!("{head} /*+ {hint} {}", existing.trim_start())
         } else {
             format!("{head} /*+ {hint} */ {body}")
         }
@@ -250,6 +250,15 @@ mod tests {
         let engine = MysqlServer::from_config(&settings).expect("engine");
         assert_eq!(
             engine.connection.select_statement(),
+            "SELECT /*+ MAX_EXECUTION_TIME(2000) NO_ICP(docs) */ * FROM docs"
+        );
+        settings.extra.insert(
+            "query_str".into(),
+            toml::Value::String("SELECT /*+NO_ICP(docs) */ * FROM docs".into()),
+        );
+        let tight = MysqlServer::from_config(&settings).expect("engine");
+        assert_eq!(
+            tight.connection.select_statement(),
             "SELECT /*+ MAX_EXECUTION_TIME(2000) NO_ICP(docs) */ * FROM docs"
         );
         let plain = MysqlServer::from_config(&config()).expect("engine");
