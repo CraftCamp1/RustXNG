@@ -19,7 +19,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use rustxng::localindex::{LocalIndex, Page};
@@ -153,6 +153,7 @@ impl Scanner {
         let mut namespace_ok = false;
         let mut redirect = false;
         let mut declared_bytes = 0usize;
+        let mut in_page = false;
         let mut in_text = false;
         let mut text = String::new();
         loop {
@@ -164,6 +165,12 @@ impl Scanner {
             let mut limited = std::io::Read::take(&mut reader, MAX_LINE_BYTES as u64 + 1);
             let read = limited.read_until(b'\n', &mut buffer)?;
             if read == 0 {
+                if in_page || in_text {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        format!("the dump ends inside the page {title:?}"),
+                    ));
+                }
                 return Ok(());
             }
             if buffer.len() > MAX_LINE_BYTES && buffer.last() != Some(&b'\n') {
@@ -184,6 +191,13 @@ impl Scanner {
                 continue;
             }
             if trimmed.starts_with("<page>") {
+                if in_page {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("a page starts inside the page {title:?}"),
+                    ));
+                }
+                in_page = true;
                 title.clear();
                 namespace_ok = false;
                 redirect = false;
@@ -214,6 +228,7 @@ impl Scanner {
                     }
                 }
             } else if trimmed.starts_with("</page>") {
+                in_page = false;
                 self.seen_pages += 1;
                 if namespace_ok && !redirect && declared_bytes >= self.min_bytes {
                     if let Some(article) = self.article(&title, &text) {
@@ -376,6 +391,55 @@ fn index_part(
     Ok(count)
 }
 
+/// Failed parts, shared by the workers.
+#[derive(Default)]
+struct FailedParts(Mutex<Vec<String>>);
+
+impl FailedParts {
+    /// The list stays valid when a worker panics, so poisoning is ignored.
+    fn push(&self, name: String) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(name);
+    }
+
+    fn names(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+/// Waits for every worker and returns how many of them panicked.
+fn join_workers(workers: Vec<std::thread::JoinHandle<()>>) -> usize {
+    workers
+        .into_iter()
+        .map(|worker| worker.join())
+        .filter(Result::is_err)
+        .count()
+}
+
+/// What went wrong in a run; empty only when every part was finished.
+fn run_errors(total: usize, finished: u64, failed: &[String], panicked: usize) -> Vec<String> {
+    let mut errors = Vec::new();
+    if panicked > 0 {
+        errors.push(format!("{panicked} workers panicked"));
+    }
+    if !failed.is_empty() {
+        errors.push(format!(
+            "{} parts failed; run the same command again to retry them: {}",
+            failed.len(),
+            failed.join(", ")
+        ));
+    }
+    if finished != total as u64 {
+        errors.push(format!("only {finished} of {total} parts were finished"));
+    }
+    errors
+}
+
 fn main() {
     let options = Arc::new(parse_options());
     let mut parts = match list_parts(&options.base_url) {
@@ -417,7 +481,7 @@ fn main() {
     let queue = Arc::new(Mutex::new(queue));
     let finished = Arc::new(AtomicU64::new(0));
     let indexed = Arc::new(AtomicU64::new(0));
-    let failed = Arc::new(Mutex::new(Vec::<String>::new()));
+    let failed = Arc::new(FailedParts::default());
     let started = Instant::now();
     let done_lock = Arc::new(Mutex::new(()));
 
@@ -435,8 +499,11 @@ fn main() {
             );
             std::thread::spawn(move || {
                 loop {
-                    let Some(name) = queue.lock().ok().and_then(|mut queue| queue.pop_front())
-                    else {
+                    let next = queue
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .pop_front();
+                    let Some(name) = next else {
                         return;
                     };
                     let mut result = Err(String::new());
@@ -454,9 +521,7 @@ fn main() {
                                 .and_then(|_| record_done(&done_file, &done_lock, &name));
                             if let Err(error) = completion {
                                 eprintln!("completion of {name} failed: {error}");
-                                if let Ok(mut failed) = failed.lock() {
-                                    failed.push(name);
-                                }
+                                failed.push(name);
                                 continue;
                             }
                             let number = finished.fetch_add(1, Ordering::Relaxed) + 1;
@@ -466,42 +531,32 @@ fn main() {
                                 started.elapsed().as_secs_f64() / 60.0
                             );
                         }
-                        Err(_) => {
-                            if let Ok(mut failed) = failed.lock() {
-                                failed.push(name);
-                            }
-                        }
+                        Err(_) => failed.push(name),
                     }
                 }
             })
         })
         .collect();
-    for worker in workers {
-        let _ = worker.join();
-    }
-    let final_commit_failed = if let Err(error) = index.commit() {
-        eprintln!("final commit failed: {error}");
-        true
-    } else {
-        false
-    };
+    let panicked = join_workers(workers);
+    let final_commit = index.commit();
     println!(
         "indexed {} articles, the index now has {} documents",
         indexed.load(Ordering::Relaxed),
         index.document_count()
     );
-    let failed = failed
-        .lock()
-        .map(|failed| failed.clone())
-        .unwrap_or_default();
-    if !failed.is_empty() {
-        eprintln!(
-            "{} parts failed; run the same command again to retry them: {}",
-            failed.len(),
-            failed.join(", ")
-        );
+    let mut errors = run_errors(
+        total,
+        finished.load(Ordering::Relaxed),
+        &failed.names(),
+        panicked,
+    );
+    if let Err(error) = final_commit {
+        errors.push(format!("final commit failed: {error}"));
     }
-    if final_commit_failed || !failed.is_empty() {
+    for error in &errors {
+        eprintln!("{error}");
+    }
+    if !errors.is_empty() {
         std::process::exit(1);
     }
 }
@@ -552,6 +607,62 @@ mod tests {
                 .starts_with("Ada Lovelace was an English mathematician")
         );
         assert!(!articles[0].body.contains("<ref>"));
+    }
+
+    #[test]
+    fn a_stream_cut_inside_a_page_is_an_error() {
+        let scan = |dump: &str| {
+            let mut scanner = Scanner {
+                wiki: "en".into(),
+                max_chars: 200,
+                min_bytes: 1500,
+                seen_pages: 0,
+            };
+            scanner.run(dump.as_bytes(), |_| Ok(()))
+        };
+        // Cut after the first page was read: the count alone looks healthy.
+        let second = DUMP.match_indices("<page>").nth(1).unwrap().0;
+        for cut in [
+            "<page>\n",
+            "    <ns>0</ns>\n",
+            "REDIRECT [[Ada",
+            "</text>\n",
+        ] {
+            let end = second + DUMP[second..].find(cut).unwrap() + cut.len();
+            let error = scan(&DUMP[..end]).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof, "{cut}");
+        }
+        let closed = second + DUMP[second..].find("</page>\n").unwrap() + "</page>\n".len();
+        assert!(scan(&DUMP[..closed]).is_ok());
+
+        let unclosed = DUMP.replacen("</page>", "", 1);
+        let error = scan(&unclosed).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_run_succeeds_only_when_every_part_was_finished() {
+        let failed = Arc::new(FailedParts::default());
+        let shared = Arc::clone(&failed);
+        let workers = vec![
+            std::thread::spawn(|| {}),
+            std::thread::spawn(move || {
+                let _held = shared.0.lock().unwrap();
+                panic!("worker died while reporting");
+            }),
+        ];
+        let panicked = join_workers(workers);
+        assert_eq!(panicked, 1);
+        assert!(failed.0.is_poisoned());
+        failed.push("part2.bz2".into());
+        assert_eq!(failed.names(), ["part2.bz2"]);
+
+        assert!(run_errors(2, 2, &[], 0).is_empty());
+        assert!(run_errors(0, 0, &[], 0).is_empty());
+        assert_eq!(run_errors(2, 1, &[], 0).len(), 1);
+        assert_eq!(run_errors(2, 2, &[], 1).len(), 1);
+        assert_eq!(run_errors(2, 2, &failed.names(), 0).len(), 1);
+        assert_eq!(run_errors(3, 1, &failed.names(), panicked).len(), 3);
     }
 
     #[test]

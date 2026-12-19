@@ -35,10 +35,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use rustxng::crawl::{self, ChangeFreq, Directives, SitemapUrl};
+use rustxng::crawl::{self, ChangeFreq, Directives, Sitemap, SitemapUrl};
 use rustxng::crawler::adaptive::{AdaptivePolicy, StorageBudget, StorageVerdict};
 use rustxng::crawler::frontier::{
-    CrawlSource, FrontierEntry, PriorityFrontier, scoped_frontier_file, seed_scope_digest,
+    CrawlSource, FrontierEntry, PriorityFrontier, legacy_seed_scope_digest, scoped_frontier_file,
+    seed_scope_digest,
 };
 use rustxng::crawler::metadata::{ChangeOutcome, UrlMetaStore, bounded_validator};
 use rustxng::crawler::politeness::{HostPermit, HostPoliteness};
@@ -733,6 +734,9 @@ struct Options {
     dry_run: bool,
     /// URL prefixes the deletion pass covers instead of the seed scope.
     scope: Vec<String>,
+    /// Prefixes shared with other planned sites. The plan prunes them once,
+    /// after all of those sites ran.
+    deferred_scope: Vec<String>,
     /// RFC 3339 instant: only documents indexed before it are refetched.
     since: Option<String>,
     /// Resume the pending URLs of the index's last crawl checkpoint.
@@ -775,6 +779,7 @@ impl Options {
             prune_missing: false,
             dry_run: false,
             scope: Vec::new(),
+            deferred_scope: Vec::new(),
             since: None,
             resume: false,
             checkpoint_interval: 50,
@@ -1186,10 +1191,12 @@ fn save_checkpoints(crawl: &Crawl, index_dir: &Path, retire: bool) -> Result<(),
     if let Some(path) = &crawl.checkpoint_path {
         let queue = crawl.queue.lock().map_err(|_| "crawl frontier poisoned")?;
         if retire && queue.is_empty() && !interrupt_requested() {
-            match std::fs::remove_file(path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(format!("retire crawl checkpoint: {error}")),
+            for path in std::iter::once(path).chain(&crawl.legacy_checkpoint_path) {
+                match std::fs::remove_file(path) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(format!("retire crawl checkpoint: {error}")),
+                }
             }
         } else {
             let digest = crawl
@@ -1232,6 +1239,8 @@ struct Crawl {
     in_flight: AtomicUsize,
     submitted: AtomicUsize,
     counters: Counters,
+    /// In-scope links that a depth limit or nofollow kept from being queued.
+    unfollowed: Mutex<HashSet<String>>,
     /// Incomplete discovery makes unvisited documents ambiguous to pruning.
     discovery_incomplete: AtomicBool,
     /// With `--within-seed-path`: the path prefixes each host may be crawled
@@ -1246,6 +1255,8 @@ struct Crawl {
     max_queue: usize,
     checkpoint_interval: usize,
     checkpoint_path: Option<PathBuf>,
+    /// Where version 1 kept the checkpoint of seeds that are not sorted.
+    legacy_checkpoint_path: Option<PathBuf>,
     checkpoint_digest: Option<String>,
     max_retries: u32,
     retry_base_delay_secs: u64,
@@ -1279,6 +1290,7 @@ impl Crawl {
             in_flight: AtomicUsize::new(0),
             submitted: AtomicUsize::new(0),
             counters: Counters::default(),
+            unfollowed: Mutex::new(HashSet::new()),
             discovery_incomplete: AtomicBool::new(false),
             scope: None,
             from_sitemap: Mutex::new(HashSet::new()),
@@ -1286,6 +1298,7 @@ impl Crawl {
             max_queue: 10_000,
             checkpoint_interval: 50,
             checkpoint_path: None,
+            legacy_checkpoint_path: None,
             checkpoint_digest: None,
             max_retries: 3,
             retry_base_delay_secs: 1,
@@ -1308,6 +1321,10 @@ impl Crawl {
         } else {
             FRONTIER_CHECKPOINT_FILE.to_string()
         };
+        self.legacy_checkpoint_path = options.site.as_deref().and_then(|site| {
+            let legacy = legacy_seed_scope_digest(site, seeds, options.within_seed_path);
+            (legacy != digest).then(|| options.index.join(scoped_frontier_file(&legacy)))
+        });
         self.checkpoint_digest = Some(digest);
         self.checkpoint_path = Some(options.index.join(file));
         self.politeness = HostPoliteness::new(options.max_concurrent_per_host, 0);
@@ -1348,9 +1365,58 @@ impl Crawl {
                 *self.queue.lock().unwrap_or_else(|p| p.into_inner()) = frontier;
                 Ok(true)
             }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                self.resume_legacy_checkpoint()
+            }
+            Err(error) => Err(format!("resume: {error}")),
+        }
+    }
+
+    /// Adopt a version-1 checkpoint named after the seeds in plan order.
+    ///
+    /// The next save writes it under the current name.
+    fn resume_legacy_checkpoint(&self) -> Result<bool, String> {
+        let Some(path) = &self.legacy_checkpoint_path else {
+            return Ok(false);
+        };
+        match PriorityFrontier::load_checkpoint_with_scope(path) {
+            Ok((frontier, None)) => {
+                *self.queue.lock().unwrap_or_else(|p| p.into_inner()) = frontier;
+                Ok(true)
+            }
+            Ok((_, Some(_))) => Err(format!(
+                "resume: {} is not a version 1 checkpoint",
+                path.display()
+            )),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(error) => Err(format!("resume: {error}")),
         }
+    }
+
+    /// Remember links that were seen but may not be followed.
+    fn note_unfollowed(&self, mut links: Vec<String>) {
+        {
+            let scheduled = self.scheduled.lock().unwrap_or_else(|p| p.into_inner());
+            links.retain(|link| !scheduled.contains(link) && self.in_scope(link));
+        }
+        let mut unfollowed = self.unfollowed.lock().unwrap_or_else(|p| p.into_inner());
+        for link in links {
+            if unfollowed.len() >= self.max_queue && !unfollowed.contains(&link) {
+                self.note_discovery_incomplete();
+                return;
+            }
+            unfollowed.insert(link);
+        }
+    }
+
+    /// Whether some unfollowed link was not reached on any other way either.
+    fn has_unexamined_links(&self) -> bool {
+        let unfollowed = self.unfollowed.lock().unwrap_or_else(|p| p.into_inner());
+        let scheduled = self.scheduled.lock().unwrap_or_else(|p| p.into_inner());
+        let seen = self.seen.lock().unwrap_or_else(|p| p.into_inner());
+        unfollowed
+            .iter()
+            .any(|link| !scheduled.contains(link) && !seen.contains(link))
     }
 
     fn note_discovery_incomplete(&self) {
@@ -1670,11 +1736,18 @@ fn sitemap_urls(
             state.note_discovery_incomplete();
             continue;
         };
-        let Ok((is_index, mut urls)) = crawl::sitemap_locations(&bytes, SITEMAP_MAX_LOCATIONS + 1)
+        let Ok(Sitemap {
+            is_index,
+            mut urls,
+            incomplete,
+        }) = crawl::parse_sitemap(&bytes, SITEMAP_MAX_LOCATIONS + 1)
         else {
             state.note_discovery_incomplete();
             continue;
         };
+        if incomplete {
+            state.note_discovery_incomplete();
+        }
         if urls.len() > SITEMAP_MAX_LOCATIONS {
             state.note_discovery_incomplete();
             urls.truncate(SITEMAP_MAX_LOCATIONS);
@@ -1771,12 +1844,18 @@ fn auto_sitemap_entries(
             state.note_discovery_incomplete();
             continue;
         };
-        let Ok((is_index, mut entries)) =
-            crawl::sitemap_locations(&bytes, SITEMAP_MAX_LOCATIONS + 1)
+        let Ok(Sitemap {
+            is_index,
+            urls: mut entries,
+            incomplete,
+        }) = crawl::parse_sitemap(&bytes, SITEMAP_MAX_LOCATIONS + 1)
         else {
             state.note_discovery_incomplete();
             continue;
         };
+        if incomplete {
+            state.note_discovery_incomplete();
+        }
         if entries.len() > SITEMAP_MAX_LOCATIONS {
             state.note_discovery_incomplete();
             entries.truncate(SITEMAP_MAX_LOCATIONS);
@@ -2183,6 +2262,9 @@ fn crawl_seeds(
         );
     }
 
+    if crawl.has_unexamined_links() {
+        crawl.note_discovery_incomplete();
+    }
     let seen_urls = crawl
         .seen
         .lock()
@@ -2219,6 +2301,8 @@ fn crawl_seeds(
             println!(
                 "prune skipped: {failed} page fetches failed, so unvisited documents may be unreachable rather than deleted"
             );
+        } else if options.scope.is_empty() && !options.deferred_scope.is_empty() {
+            println!("prune deferred: the scope is shared with other sites of the plan");
         } else {
             if let Some(index) = index.as_deref() {
                 prune_missing(index, options, seed_urls, &seen_urls, &crawl.meta)?;
@@ -2665,6 +2749,13 @@ fn crawl_plan(options: &Options, client: reqwest::blocking::Client) -> Result<()
             scopes.sort();
             scopes.dedup();
             site_options.scope = scopes;
+            site_options.deferred_scope = options
+                .scope
+                .iter()
+                .zip(&global_scope_sites)
+                .filter(|(_, sites)| sites.len() > 1 && sites.contains(&site_index))
+                .map(|(scope, _)| scope.clone())
+                .collect();
         } else {
             site_options.scope.clear();
         }
@@ -2851,12 +2942,16 @@ fn scope_matches_site(scope: &str, site: &PlannedSite, within_seed_path: bool) -
 
 /// Whether the deletion pass covers a URL: one of the `--scope` prefixes, or
 /// else the hosts of the seeds (their directories with `--within-seed-path`).
+///
+/// The longest prefix decides when a deferred scope overlaps another one. A
+/// site whose scopes are all deferred covers nothing, not its whole host.
 fn prune_covers(url: &str, options: &Options, seeds: &[String]) -> bool {
-    if !options.scope.is_empty() {
-        return options
-            .scope
-            .iter()
-            .any(|prefix| url.starts_with(prefix.as_str()));
+    if !options.scope.is_empty() || !options.deferred_scope.is_empty() {
+        let longest = |prefixes: &[String]| {
+            let matching = prefixes.iter().filter(|prefix| url.starts_with(*prefix));
+            matching.map(String::len).max()
+        };
+        return longest(&options.scope) > longest(&options.deferred_scope);
     }
     let Ok(parsed) = url::Url::parse(url) else {
         return false;
@@ -3121,7 +3216,10 @@ fn fetch(
     directives.noindex |= meta.noindex;
     directives.nofollow |= meta.nofollow;
 
-    let found = if depth < max_depth && !directives.nofollow {
+    let follow = depth < max_depth && !directives.nofollow;
+    // Links that may not be followed still matter to a deletion pass: pages
+    // known from an earlier crawl may only be reachable through them.
+    let found = if follow || crawl.prune_missing {
         let (links, truncated) = links(&html, &base);
         if truncated {
             crawl.note_discovery_incomplete();
@@ -3137,6 +3235,12 @@ fn fetch(
             })
             .collect()
     } else {
+        Vec::new()
+    };
+    let found = if follow {
+        found
+    } else {
+        crawl.note_unfollowed(found);
         Vec::new()
     };
     if directives.noindex {
@@ -5624,6 +5728,238 @@ interval = "24h"
         assert!(index.has_url(server.url("/a/").as_str()));
         assert!(index.has_url(server.url("/b/").as_str()));
     }
+
+    fn add_documents(index: &Path, urls: &[&str]) {
+        let index = LocalIndex::open_for_write(index).unwrap();
+        for url in urls {
+            index
+                .add(&Page {
+                    url,
+                    title: url,
+                    body: url,
+                    lang: "en",
+                    snippet: "",
+                })
+                .unwrap();
+        }
+        index.commit().unwrap();
+    }
+
+    #[test]
+    fn sites_sharing_a_host_keep_each_others_pages_until_the_combined_prune() {
+        let b_works = Arc::new(AtomicBool::new(false));
+        let conditional = Arc::new(AtomicBool::new(false));
+        let (works, validators) = (Arc::clone(&b_works), Arc::clone(&conditional));
+        let server = TestServer::with_headers(move |_, path, _, headers| {
+            if headers.contains_key("if-none-match") {
+                validators.store(true, Ordering::SeqCst);
+            }
+            match path {
+                "/robots.txt" => reply(200, "", ""),
+                "/a" => html_with_etag("<title>A</title><p>avalue</p>"),
+                "/b" if works.load(Ordering::SeqCst) => {
+                    html_with_etag("<title>B</title><p>bvalue</p>")
+                }
+                "/b" => reply(500, "", "unavailable"),
+                _ => panic!("unexpected request: {path}"),
+            }
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let [a, b, gone] = ["/a", "/b", "/gone"].map(|path| server.url(path).to_string());
+        let plan = write_plan(
+            &directory,
+            &format!(
+                "[[site]]\nname = \"a\"\nseeds = [\"{a}\"]\ninterval = \"24h\"\n[[site]]\nname = \"b\"\nseeds = [\"{b}\"]\ninterval = \"24h\"\n"
+            ),
+        );
+        let mut options = plan_options(&directory, &plan);
+        options.prune_missing = true;
+        options.max_retries = 0;
+        options.max_depth = 0;
+        options.scope = vec![server.url("/").to_string()];
+        add_documents(&options.index, &[&a, &b, &gone]);
+        let urls = || LocalIndex::open(&options.index).unwrap().urls().unwrap();
+
+        assert!(crawl_plan(&options, server.client()).is_err());
+        assert_eq!(urls(), [a.clone(), b.clone(), gone]);
+
+        b_works.store(true, Ordering::SeqCst);
+        crawl_plan(&options, server.client()).unwrap();
+        assert_eq!(urls(), [a, b]);
+        assert!(
+            !conditional.load(Ordering::SeqCst),
+            "a deferred prune still needs every page read again"
+        );
+    }
+
+    #[test]
+    fn deferred_scopes_wait_for_the_combined_pass() {
+        let seeds = vec!["https://docs.example/a/".to_string()];
+        let mut options = Options::defaults();
+        options.deferred_scope = vec!["https://docs.example/".into()];
+        assert!(!prune_covers("https://docs.example/a/x", &options, &seeds));
+        options.scope = vec!["https://docs.example/a/".into()];
+        assert!(prune_covers("https://docs.example/a/x", &options, &seeds));
+        assert!(!prune_covers("https://docs.example/b/x", &options, &seeds));
+        options.scope = options.deferred_scope.clone();
+        assert!(!prune_covers("https://docs.example/a/x", &options, &seeds));
+    }
+
+    #[test]
+    fn links_behind_a_depth_limit_or_nofollow_suppress_pruning() {
+        let back = "<title>Child</title><p>childvalue</p><a href='/'>home</a>";
+        let deeper = format!("{back}<a href='/deep'>deep</a>");
+        let hidden = format!("<meta name=robots content=nofollow>{deeper}");
+        for (child, max_depth, prunes) in [
+            (back, 1, true),
+            (deeper.as_str(), 1, false),
+            (hidden.as_str(), 5, false),
+            (deeper.as_str(), 2, true),
+        ] {
+            let page = child.to_string();
+            let server = TestServer::new(move |_, path, _| match path {
+                "/robots.txt" => reply(200, "", ""),
+                "/" => html_with_etag("<title>Root</title><a href='/child'>child</a>"),
+                "/child" => html_with_etag(&page),
+                "/deep" => html_with_etag("<title>Deep</title><p>deepvalue</p>"),
+                _ => panic!("unexpected request: {path}"),
+            });
+            let directory = tempfile::tempdir().unwrap();
+            let mut options = crawl_options(&directory, server.url("/").as_str());
+            options.prune_missing = true;
+            options.max_depth = max_depth;
+            let gone = server.url("/below-deep").to_string();
+            add_documents(&options.index, &[&gone]);
+            let summary = crawl_with_client(&options, server.client()).unwrap();
+            assert_eq!(summary.prune_complete, prunes, "{max_depth}: {child}");
+            let index = LocalIndex::open(&options.index).unwrap();
+            assert_eq!(index.has_url(&gone), !prunes, "{max_depth}: {child}");
+        }
+    }
+
+    #[test]
+    fn links_out_of_scope_do_not_count_as_unexamined() {
+        let mut crawl = Crawl::new();
+        crawl.max_queue = 2;
+        crawl.scope = Some(HashMap::from([(
+            "example.test".to_string(),
+            vec!["/docs/".to_string()],
+        )]));
+        let url = |path: &str| format!("https://example.test{path}");
+        crawl.note_unfollowed(vec![url("/blog/x")]);
+        assert!(!crawl.has_unexamined_links());
+        crawl.note_unfollowed(vec![url("/docs/a"), url("/docs/b"), url("/docs/a")]);
+        assert!(crawl.has_unexamined_links());
+        assert!(push_entry(
+            &crawl,
+            &url("/docs/a"),
+            1,
+            CrawlSource::Link,
+            None,
+            0
+        ));
+        crawl.mark_seen(&url("/docs/b"));
+        assert!(!crawl.has_unexamined_links());
+        assert!(!crawl.discovery_incomplete.load(Ordering::Relaxed));
+        crawl.note_unfollowed(vec![url("/docs/c")]);
+        assert!(
+            crawl.discovery_incomplete.load(Ordering::Relaxed),
+            "a full set can no longer tell which links were reached"
+        );
+    }
+
+    #[test]
+    fn sitemap_locations_decide_whether_pruning_is_safe() {
+        for (auto, location, prunes) in [
+            (false, "<![CDATA[BASE/listed]]>", true),
+            (true, "<![CDATA[BASE/listed]]>", true),
+            (false, "BASE/listed</loc></url><url><loc>broken", false),
+            (true, "BASE/listed</loc></url><url><loc>broken", false),
+        ] {
+            let server = TestServer::new(move |_, path, base| match path {
+                "/robots.txt" => reply(200, "", ""),
+                "/sitemap.xml" => {
+                    let location = location.replace("BASE", base);
+                    let xml = format!("<urlset><url><loc>{location}</loc></url></urlset>");
+                    reply(200, "", &xml)
+                }
+                "/" => html_with_etag("<title>Root</title><p>rootvalue</p>"),
+                "/listed" => html_with_etag("<title>Listed</title><p>listedvalue</p>"),
+                _ => panic!("unexpected request: {path}"),
+            });
+            let directory = tempfile::tempdir().unwrap();
+            let mut options = crawl_options(&directory, server.url("/").as_str());
+            options.auto_sitemaps = auto;
+            options.prune_missing = true;
+            let gone = server.url("/gone").to_string();
+            add_documents(&options.index, &[&gone]);
+            let client = server.client();
+            if auto {
+                crawl_with_client(&options, client).unwrap();
+                let index = LocalIndex::open(&options.index).unwrap();
+                assert!(index.has_url(server.url("/listed").as_str()), "{location}");
+                assert_eq!(index.has_url(&gone), !prunes, "{location}");
+            } else {
+                let crawl = Crawl::new();
+                let robots = format!("Sitemap: {}/sitemap.xml\n", server.base);
+                let cell = OnceLock::new();
+                let _ = cell.set(Arc::new(Robots::parse(&robots, crawl::PRODUCT)));
+                let seed = server.url("/");
+                let origin = seed.origin().ascii_serialization();
+                crawl.robots.lock().unwrap().insert(origin, Arc::new(cell));
+                let urls = sitemap_urls(&client, &crawl, &seed, &options);
+                assert_eq!(urls, [server.url("/listed").to_string()]);
+                let incomplete = crawl.discovery_incomplete.load(Ordering::Relaxed);
+                assert_eq!(incomplete, !prunes, "{location}");
+            }
+        }
+    }
+
+    #[test]
+    fn version_1_checkpoints_of_unsorted_seeds_are_resumed_and_retired() {
+        let server = TestServer::new(|_, path, _| match path {
+            "/robots.txt" => reply(200, "", ""),
+            "/a" | "/b" | "/pending" => {
+                html_with_etag(&format!("<title>{path}</title><p>{path}</p>"))
+            }
+            _ => panic!("unexpected request: {path}"),
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let seeds = ["/b", "/a"].map(|path| server.url(path).to_string());
+        let plan = write_plan(
+            &directory,
+            &format!("[[site]]\nname = \"docs\"\nseeds = {seeds:?}\ninterval = \"24h\"\n"),
+        );
+        let mut options = plan_options(&directory, &plan);
+        options.resume = true;
+        std::fs::create_dir_all(&options.index).unwrap();
+
+        let mut frontier = PriorityFrontier::new(8);
+        let pending = server.url("/pending").to_string();
+        frontier.push(
+            FrontierEntry::new(&pending, 1, CrawlSource::Link, None, 0.0).unwrap(),
+            0,
+        );
+        let digest = legacy_seed_scope_digest("docs", &seeds, false);
+        assert_ne!(digest, seed_scope_digest(Some("docs"), &seeds, false));
+        let legacy = options.index.join(scoped_frontier_file(&digest));
+        frontier.save_checkpoint(&legacy).unwrap();
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&legacy).unwrap()).unwrap();
+        json["version"] = 1.into();
+        std::fs::write(&legacy, json.to_string()).unwrap();
+
+        crawl_plan(&options, server.client()).unwrap();
+        assert!(
+            LocalIndex::open(&options.index).unwrap().has_url(&pending),
+            "the pending page of the old checkpoint was lost"
+        );
+        assert!(
+            plan_checkpoints(&options.index).is_empty(),
+            "a finished crawl must not leave the old checkpoint to a later resume"
+        );
+    }
+
     #[test]
     fn a_failed_overlap_suppresses_a_shared_global_prune_scope() {
         let server = TestServer::new(|_, path, _| match path {

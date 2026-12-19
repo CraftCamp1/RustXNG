@@ -6,7 +6,7 @@
 //! everything before it.
 
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::collections::{BinaryHeap, HashMap, HashSet, hash_map::Entry};
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
@@ -270,36 +270,62 @@ impl VectorStore {
     ///
     /// A query that is zero, not finite or of another dimension matches nothing.
     pub fn search(&self, query_vec: &[f32], top_k: usize) -> Vec<(String, f32)> {
-        if top_k == 0 || self.is_empty() || query_vec.len() != self.dimension {
+        if top_k == 0 {
             return Vec::new();
         }
-        let Some(query) = normalized(query_vec) else {
-            return Vec::new();
-        };
-        let mut scored: Vec<(usize, f32)> = self
-            .values
-            .chunks_exact(self.dimension)
-            .map(|vector| dot(vector, &query))
-            .enumerate()
-            .filter(|(_, score)| score.is_finite())
-            .collect();
-        let order = |left: &(usize, f32), right: &(usize, f32)| -> Ordering {
-            right
-                .1
-                .total_cmp(&left.1)
-                .then_with(|| self.urls[left.0].cmp(&self.urls[right.0]))
-        };
-        if top_k < scored.len() {
-            scored.select_nth_unstable_by(top_k, order);
-            scored.truncate(top_k);
-        }
-        scored.sort_unstable_by(order);
-        scored
-            .into_iter()
-            .map(|(entry, score)| (self.urls[entry].clone(), score))
+        self.ranked(query_vec)
+            .take(top_k)
+            .map(|(url, score)| (url.to_string(), score))
             .collect()
     }
+
+    /// Every URL by falling similarity, ordered only as far as it is read.
+    fn ranked(&self, query_vec: &[f32]) -> impl Iterator<Item = (&str, f32)> {
+        let query =
+            normalized(query_vec).filter(|query| !self.is_empty() && query.len() == self.dimension);
+        let scored: Vec<Scored<'_>> = query
+            .iter()
+            .flat_map(|query| {
+                self.values
+                    .chunks_exact(self.dimension)
+                    .map(|vector| dot(vector, query))
+            })
+            .zip(&self.urls)
+            .map(|(score, url)| Scored { score, url })
+            .filter(|scored| scored.score.is_finite())
+            .collect();
+        let mut heap = BinaryHeap::from(scored);
+        std::iter::from_fn(move || heap.pop().map(|best| (best.url, best.score)))
+    }
 }
+
+/// A similarity ordered for a max-heap; equal scores go by URL.
+struct Scored<'a> {
+    score: f32,
+    url: &'a str,
+}
+
+impl Ord for Scored<'_> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.score
+            .total_cmp(&other.score)
+            .then_with(|| other.url.cmp(self.url))
+    }
+}
+
+impl PartialOrd for Scored<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Scored<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Scored<'_> {}
 
 /// Encoded byte length of one version-2 vector entry.
 pub fn encoded_v2_entry_bytes(url: &str, dimension: usize) -> Result<u64, String> {
@@ -573,13 +599,17 @@ impl LocalIndex {
                 hits.push(hit);
             }
         }
-        for (rank, (url, similarity)) in store.search(query_vec, candidates).into_iter().enumerate()
-        {
+        // Only usable vectors take a rank, or stale ones would crowd them out.
+        let mut rank = 0;
+        for (url, similarity) in store.ranked(query_vec) {
+            if rank >= candidates {
+                break;
+            }
             let mut validated_document = None;
-            match store.fingerprint(&url) {
+            match store.fingerprint(url) {
                 Some(Some(expected)) => {
                     // A rebuilt vector file can lag behind a document update.
-                    let Some(document) = self.stored_document(&url)? else {
+                    let Some(document) = self.stored_document(url)? else {
                         continue;
                     };
                     if self.document_input_fingerprint(&document) != expected {
@@ -590,7 +620,7 @@ impl LocalIndex {
                 Some(None) => {}
                 None => continue,
             }
-            let position = match positions.entry(url) {
+            let position = match positions.entry(url.to_string()) {
                 Entry::Occupied(position) => *position.get(),
                 Entry::Vacant(position) => {
                     // Vectors can outlive the page they were made for.
@@ -611,6 +641,7 @@ impl LocalIndex {
             };
             hits[position].score += contribution(alpha, rank);
             hits[position].semantic = Some(similarity);
+            rank += 1;
         }
         hits.retain(|hit| hit.score > 0.0);
         hits.sort_by(|left, right| right.score.total_cmp(&left.score));

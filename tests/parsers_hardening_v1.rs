@@ -373,6 +373,66 @@ fn legal_markup_without_end_tags_is_not_mistaken_for_nesting() {
     assert_eq!(main_text_limited(&parse_html(&deep).unwrap(), 10), "x");
 }
 
+#[test]
+fn only_real_frameset_tags_count_towards_the_nesting_limit() {
+    let many = "<frameset>".repeat(257);
+    for shallow in [
+        format!("<!-- {many} --><p>x</p>"),
+        format!("<script>{many}</script><p>x</p>"),
+        format!("<style>{many}</style><p>x</p>"),
+        format!("<textarea>{many}</textarea><p>x</p>"),
+        format!("<title>{many}</title><p>x</p>"),
+        format!("<xmp>{many}</xmp><p>x</p>"),
+        format!("<p title='{many}'>x</p>"),
+        format!("<frameset><frame></frameset><!-- {many} -->"),
+        format!("<frameset><noframes>{many}</noframes></frameset>"),
+    ] {
+        let html = parse_html(&shallow).unwrap_or_else(|error| panic!("{shallow:.60}: {error}"));
+        assert!(depth_of(&html) < 10, "{shallow:.60}");
+    }
+    // Inside a frameset these are no text-only elements: the tags are real.
+    for deep in [
+        many.clone(),
+        format!("<frameset><textarea>{many}"),
+        format!("<frameset><script>{many}</script>"),
+        format!("<frameset><textarea><x a=\"</textarea><!--\">{many}"),
+        format!("<template><frameset><textarea><x a=\"</textarea></template>{many}"),
+    ] {
+        let error = parse_html(&deep).unwrap_err();
+        assert!(error.contains("deeper than 512"), "{deep:.60}: {error}");
+    }
+}
+
+#[test]
+fn markdown_stays_within_its_byte_ceiling() {
+    const CEILING: usize = 8 * MIB;
+    let line = "漢".repeat(1_000);
+    let prose = format!("<main>{}</main>", format!("<p>{line}</p>").repeat(2_900));
+    let code = format!(
+        "<main><pre>{}</pre></main>",
+        format!("{line}\n").repeat(2_900)
+    );
+    for page in [prose, code] {
+        let document = Html::parse_document(&page);
+        for max in [5_000_000, usize::MAX] {
+            let markdown = main_markdown(&document, None, max);
+            assert!(markdown.len() <= CEILING, "{} bytes", markdown.len());
+            assert!(markdown.len() > CEILING - 8_192, "{} bytes", markdown.len());
+            assert!(markdown.ends_with(['…', '`']));
+        }
+        let short = main_markdown(&document, None, 2_500);
+        assert!(short.chars().count() <= 2_500 && short.len() > 4_500);
+    }
+    // One narrow character after a wide one that no longer fits is no excuse.
+    let filler = "x".repeat(CEILING - 4);
+    for (tail, whole) in [("é", true), ("漢é", false)] {
+        let document = Html::parse_document(&format!("<main><p>{filler}</p><p>{tail}</p></main>"));
+        let markdown = main_markdown(&document, None, usize::MAX);
+        assert!(markdown.len() <= CEILING);
+        assert_eq!(markdown.ends_with(tail), whole);
+    }
+}
+
 fn depth_of(html: &Html) -> usize {
     let mut pending = vec![(html.tree.root(), 0)];
     let mut deepest = 0;
@@ -526,6 +586,24 @@ fn nested_contexts_select_each_node_once_in_document_order() {
         xml_texts("//div//p", &xml::parse(markup).unwrap()),
         expected
     );
+}
+
+#[test]
+fn an_absolute_xml_child_step_selects_only_the_document_element() {
+    let document = xml::parse("<r>a<r>b<r>c</r></r></r>").unwrap();
+    for (expression, expected) in [
+        ("/r", &["a b c"][..]),
+        ("./r", &["a b c"]),
+        ("/*", &["a b c"]),
+        ("/r/r", &["b c"]),
+        ("/r/r/r", &["c"]),
+        ("/r/r/r/r", &[]),
+        ("/r//r", &["b c", "c"]),
+        ("//r", &["a b c", "b c", "c"]),
+        ("(/r)[last()]", &["a b c"]),
+    ] {
+        assert_eq!(xml_texts(expression, &document), expected, "{expression}");
+    }
 }
 
 #[test]

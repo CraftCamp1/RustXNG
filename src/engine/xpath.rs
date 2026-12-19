@@ -211,8 +211,8 @@ impl XPath {
 
     /// Elements the steps reach from `start`, unique and in document order.
     ///
-    /// `include_start` makes the start nodes candidates of the first step:
-    /// `//RDF` has to match the document element itself.
+    /// `include_start` treats the start nodes as the children of a document
+    /// node: `/RDF` selects among them alone, `//RDF` also looks below them.
     fn walk<N: StepNode>(&self, start: Vec<N>, include_start: bool) -> Vec<N> {
         let mut nodes = start.clone();
         let mut nested = false;
@@ -220,6 +220,10 @@ impl XPath {
             let mut selected = Vec::new();
             if index == 0 && include_start {
                 step.select_siblings(start.clone(), &mut selected);
+                if !step.descendant {
+                    nodes = selected;
+                    continue;
+                }
             }
             // `//tag[1]` is the first match under each parent, so every
             // descendant-or-self node is a context of its own.

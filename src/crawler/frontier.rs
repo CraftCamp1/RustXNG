@@ -30,6 +30,15 @@ pub fn seed_scope_digest(site: Option<&str>, seeds: &[String], within_seed_path:
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
+    ordered_scope_digest(site, &seeds, within_seed_path)
+}
+
+/// The digest version-1 checkpoints were named after: seeds in plan order.
+pub fn legacy_seed_scope_digest(site: &str, seeds: &[String], within_seed_path: bool) -> String {
+    ordered_scope_digest(Some(site), seeds, within_seed_path)
+}
+
+fn ordered_scope_digest(site: Option<&str>, seeds: &[String], within_seed_path: bool) -> String {
     let scope = serde_json::to_vec(&(site, seeds, within_seed_path))
         .expect("strings and booleans always serialize");
     hex(&Sha256::digest(&scope))

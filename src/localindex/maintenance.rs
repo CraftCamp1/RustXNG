@@ -21,7 +21,7 @@ use crate::crawler::frontier::{
 };
 
 use super::files::{LimitedString, limited_string, open_checked, open_regular, read_bounded};
-use super::schedule::{SCHEDULE_FILE, SCHEDULE_LOCK_FILE};
+use super::schedule::{SCHEDULE_FILE, SCHEDULE_LOCK_FILE, try_lock_schedule};
 use super::schema::{Fields, INDEX_META_FILE, IndexMeta, SCHEMA_VERSION};
 use super::vector::{VECTORS_FILE, VectorStore, embedding_input, input_fingerprint};
 use super::{LocalIndex, Page, commit_writer, indexed_now, new_writer, tokenizer};
@@ -338,6 +338,8 @@ impl LocalIndex {
         let target = resolve(target_dir)?;
         reject_overlap(&backup, &target)?;
         let manifest = read_manifest(&backup)?;
+        // Taken before the operation lock, in the order a planned crawl does.
+        let _schedule_lock = try_lock_schedule(&target)?;
         let _operation_lock = lock_operation(&target)?;
         if !is_missing_or_empty(&target)? && !looks_like_index(&target) {
             return Err(format!("{target:?} is not empty and not an index"));
@@ -393,6 +395,7 @@ impl LocalIndex {
     /// pages are crawled again.
     pub fn migrate(dir: &Path) -> Result<MigrateReport, String> {
         let source = resolve(dir)?;
+        let _schedule_lock = try_lock_schedule(&source)?;
         let _operation_lock = lock_operation(&source)?;
         let index = open_index(&source)??;
         let lock = lock_writer(&source)?;

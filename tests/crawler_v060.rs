@@ -11,7 +11,9 @@ use rustxng::crawler::frontier::{
 };
 use rustxng::crawler::metadata::{ChangeOutcome, URL_META_FILE, UrlMetaStore};
 use rustxng::crawler::politeness::HostPoliteness;
-use rustxng::localindex::schedule::{SCHEDULE_FILE, SCHEDULE_LOCK_FILE, Schedule, lock_schedule};
+use rustxng::localindex::schedule::{
+    SCHEDULE_FILE, Schedule, lock_schedule, schedule_lock_path, try_lock_schedule,
+};
 use scraper::Html;
 use url::Url;
 
@@ -653,8 +655,8 @@ fn adaptive_success_uses_the_actual_start_time_and_newer_failed_attempts() {
     schedule.plan_site("example", 30, 520);
     let state = schedule.get("example").unwrap();
     assert_eq!(
-        state.next_due, 530,
-        "the newer failed attempt must not be replaced by the stale success"
+        state.next_due, 540,
+        "the delay counts from the end of the newer failed attempt, not the stale success"
     );
 }
 
@@ -662,20 +664,26 @@ fn adaptive_success_uses_the_actual_start_time_and_newer_failed_attempts() {
 #[test]
 fn the_schedule_lock_refuses_a_symlink() {
     let dir = tempfile::tempdir().unwrap();
+    let index = dir.path().join("index");
     let target = dir.path().join("target");
     fs::write(&target, "").unwrap();
-    std::os::unix::fs::symlink(&target, dir.path().join(SCHEDULE_LOCK_FILE)).unwrap();
-    assert!(lock_schedule(dir.path()).is_err());
+    std::os::unix::fs::symlink(&target, schedule_lock_path(&index).unwrap()).unwrap();
+    assert!(lock_schedule(&index).is_err());
 }
 
 #[test]
 fn the_schedule_lock_excludes_a_second_writer() {
     let dir = tempfile::tempdir().unwrap();
-    let locked = lock_schedule(dir.path()).unwrap();
+    let index = dir.path().join("index");
+    let locked = lock_schedule(&index).unwrap();
+    let path = schedule_lock_path(&index).unwrap();
+    assert_eq!(path.file_name().unwrap(), ".index.schedule.lock");
+    assert!(!path.starts_with(&index), "{path:?}");
+    assert!(try_lock_schedule(&index).is_err());
     let second = fs::OpenOptions::new()
         .read(true)
         .write(true)
-        .open(dir.path().join(SCHEDULE_LOCK_FILE))
+        .open(&path)
         .unwrap();
     assert!(second.try_lock().is_err());
     drop(locked);

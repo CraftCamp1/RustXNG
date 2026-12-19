@@ -344,7 +344,7 @@ pub struct Record {
 /// otherwise — a prose page without semantic containers may still carry site
 /// chrome in its text. A page with neither a title nor readable text yields
 /// no record at all: an empty record would look like a match.
-fn document_record(url: &str, document: &Html) -> Vec<Record> {
+fn document_record(url: &str, document: &Html, budget: &ExtractionBudget) -> Vec<Record> {
     let mut fields = std::collections::BTreeMap::new();
     if let Some(title) = document
         .select(&Selector::parse("title").expect("static selector"))
@@ -352,10 +352,8 @@ fn document_record(url: &str, document: &Html) -> Vec<Record> {
     {
         let title: String = title.text().collect::<String>().trim().to_string();
         if !title.is_empty() {
-            fields.insert(
-                "title".to_string(),
-                title.chars().take(MAX_FIELD_CHARS).collect(),
-            );
+            let title = budget.cut(&title, MAX_FIELD_CHARS).to_string();
+            fields.insert("title".to_string(), title);
         }
     }
     let text = crate::content::main_text(document);
@@ -365,10 +363,8 @@ fn document_record(url: &str, document: &Html) -> Vec<Record> {
     }
     fields.insert("url".to_string(), url.to_string());
     if !text.is_empty() {
-        fields.insert(
-            "text".to_string(),
-            text.chars().take(MAX_FIELD_CHARS).collect(),
-        );
+        let text = budget.cut(text, MAX_FIELD_CHARS).to_string();
+        fields.insert("text".to_string(), text);
     }
     vec![Record {
         id: None,
@@ -437,8 +433,29 @@ impl ExtractionBudget {
             .filter(move |element| names.contains(&element.value().name()))
     }
 
+    /// Remembers that content was left out, when `cut` says so.
+    fn note_cut(&self, cut: bool) {
+        if cut {
+            self.clipped.set(true);
+        }
+    }
+
+    /// The first `max_chars` characters of `text`.
+    fn cut<'t>(&self, text: &'t str, max_chars: usize) -> &'t str {
+        let kept = crate::content::utf8_prefix(text, max_chars);
+        self.note_cut(kept.len() < text.len());
+        kept
+    }
+
     /// The text of `root` with its whitespace collapsed, cut at `max_chars`.
     fn text(&self, root: ElementRef<'_>, max_chars: usize) -> String {
+        let (text, cut) = self.probe_text(root, max_chars);
+        self.note_cut(cut);
+        text
+    }
+
+    /// [`text`](Self::text), and whether it was cut, for text that may go unused.
+    fn probe_text(&self, root: ElementRef<'_>, max_chars: usize) -> (String, bool) {
         let mut out = String::new();
         let mut chars = 0;
         let mut space = false;
@@ -458,13 +475,13 @@ impl ExtractionBudget {
                     space = false;
                 }
                 if chars >= max_chars {
-                    return out;
+                    return (out, true);
                 }
                 out.push(character);
                 chars += 1;
             }
         }
-        out
+        (out, false)
     }
 }
 
@@ -488,11 +505,11 @@ impl<'b> Fields<'b> {
             self.budget.clipped.set(true);
             return false;
         }
-        let value: String = value.chars().take(MAX_FIELD_CHARS).collect();
+        let value = self.budget.cut(value, MAX_FIELD_CHARS);
         if !self.budget.keep(name.len() + value.len()) {
             return false;
         }
-        self.values.insert(name.to_string(), value);
+        self.values.insert(name.to_string(), value.to_string());
         true
     }
 
@@ -557,7 +574,7 @@ fn jsonld_record(
     let id = node
         .get("@id")
         .and_then(|id| id.as_str())
-        .map(|id| crate::content::utf8_prefix(id, MAX_FIELD_CHARS))
+        .map(|id| budget.cut(id, MAX_FIELD_CHARS))
         .filter(|id| budget.keep(id.len()));
     Some(Record {
         id: id.map(str::to_string),
@@ -605,20 +622,22 @@ fn definition_records(document: &Html, limit: usize, budget: &ExtractionBudget) 
             break;
         }
         let mut fields = Fields::new(budget);
-        let mut pending: Option<String> = None;
+        let mut pending: Option<(String, bool)> = None;
         for child in budget.select(list, &["dt", "dd"]) {
             if child.value().name() == "dt" {
-                let term = budget.text(child, MAX_KEY_CHARS);
+                let (term, cut) = budget.probe_text(child, MAX_KEY_CHARS);
                 if !term.is_empty() {
-                    pending = Some(term);
+                    pending = Some((term, cut));
                 }
             } else if pending.is_some() {
                 let value = budget.text(child, MAX_FIELD_CHARS);
                 if !value.is_empty()
-                    && let Some(term) = pending.take()
-                    && !fields.insert(&term, &value)
+                    && let Some((term, cut)) = pending.take()
                 {
-                    break;
+                    budget.note_cut(cut);
+                    if !fields.insert(&term, &value) {
+                        break;
+                    }
                 }
             }
         }
@@ -649,29 +668,37 @@ fn table_records(document: &Html, limit: usize, budget: &ExtractionBudget) -> Ve
         let Some(header) = rows.next() else {
             continue;
         };
-        let names: Vec<String> = budget
+        // One name past the limit tells a full header from a cut one.
+        let mut names: Vec<(String, bool)> = budget
             .select(header, CELLS)
-            .map(|cell| budget.text(cell, MAX_KEY_CHARS))
-            .filter(|name| !name.is_empty())
-            .take(MAX_RECORD_FIELDS)
+            .map(|cell| budget.probe_text(cell, MAX_KEY_CHARS))
+            .filter(|(name, _)| !name.is_empty())
+            .take(MAX_RECORD_FIELDS + 1)
             .collect();
+        // Layout tables yield no records, so what they hold was not cut.
         if names.len() < 2 {
             continue;
         }
+        budget.note_cut(names.len() > MAX_RECORD_FIELDS || names.iter().any(|(_, cut)| *cut));
+        names.truncate(MAX_RECORD_FIELDS);
         for (row_index, row) in rows.enumerate() {
             if records.len() >= limit || budget.bytes.get() == 0 {
                 break;
             }
-            let cells: Vec<String> = budget
-                .select(row, CELLS)
+            let mut columns = budget.select(row, CELLS);
+            let cells: Vec<(String, bool)> = columns
+                .by_ref()
                 .take(names.len())
-                .map(|cell| budget.text(cell, MAX_FIELD_CHARS))
+                .map(|cell| budget.probe_text(cell, MAX_FIELD_CHARS))
                 .collect();
             if cells.len() < 2 {
                 continue;
             }
+            // Cells without a header name have no field to go to.
+            let unnamed = columns.any(|cell| !budget.probe_text(cell, 1).0.is_empty());
+            budget.note_cut(unnamed || cells.iter().any(|(_, cut)| *cut));
             let mut fields = Fields::new(budget);
-            for (name, value) in names.iter().zip(&cells) {
+            for ((name, _), (value, _)) in names.iter().zip(&cells) {
                 if !value.is_empty() && !fields.insert(name, value) {
                     break;
                 }
@@ -713,7 +740,7 @@ fn bounded_records(url: &str, document: &Html, limit: usize) -> (Vec<Record>, bo
     records.extend(definition_records(document, limit - records.len(), &budget));
     records.extend(table_records(document, limit - records.len(), &budget));
     if records.is_empty() {
-        records = document_record(url, document);
+        records = document_record(url, document, &budget);
         records.truncate(limit);
     }
     (records, budget.clipped.get())
@@ -761,7 +788,7 @@ mod tests {
              filesystem paths with semantics appropriate for different operating \
              systems.</p></main></body></html>",
         );
-        let records = document_record("https://example.test/", &html);
+        let records = document_record("https://example.test/", &html, &ExtractionBudget::new());
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].source, "document");
         assert_eq!(
@@ -780,7 +807,8 @@ mod tests {
     #[test]
     fn a_page_without_text_or_title_yields_no_record() {
         let html = Html::parse_document("<html><body><nav></nav></body></html>");
-        assert!(document_record("https://example.test/", &html).is_empty());
+        let budget = ExtractionBudget::new();
+        assert!(document_record("https://example.test/", &html, &budget).is_empty());
     }
 
     #[test]
@@ -1053,6 +1081,52 @@ mod tests {
             Some("127.0.0.1")
         );
         assert_eq!(records[0].path, "table[0].row[0]");
+    }
+
+    #[test]
+    fn discarded_text_and_columns_are_reported() {
+        let clipped = |html: &str| {
+            let document = Html::parse_document(html);
+            bounded_records("https://example.test/", &document, 10).1
+        };
+        let table = |names: usize, cells: usize| {
+            let names: String = (0..names).map(|i| format!("<th>h{i}")).collect();
+            format!("<table><tr>{names}<tr>{}</table>", "<td>v".repeat(cells))
+        };
+        let list = |term: usize, value: usize| {
+            let (term, value) = ("t".repeat(term), "v".repeat(value));
+            format!("<dl><dt>{term}<dd>{value}</dl>")
+        };
+        let json = |id: usize, name: usize| {
+            let (id, name) = ("i".repeat(id), "é".repeat(name));
+            format!(
+                r#"<script type="application/ld+json">{{"@id":"{id}","name":"{name}"}}</script>"#
+            )
+        };
+        let prose = |title: usize, text: usize| {
+            let (title, text) = ("t".repeat(title), "x".repeat(text));
+            format!("<title>{title}</title><main><p>{text}</p></main>")
+        };
+        for (exact, over) in [
+            (list(MAX_KEY_CHARS, 1), list(MAX_KEY_CHARS + 1, 1)),
+            (list(1, MAX_FIELD_CHARS), list(1, MAX_FIELD_CHARS + 1)),
+            (json(1, MAX_FIELD_CHARS), json(1, MAX_FIELD_CHARS + 1)),
+            (json(MAX_FIELD_CHARS, 1), json(MAX_FIELD_CHARS + 1, 1)),
+            (prose(1, MAX_FIELD_CHARS), prose(1, MAX_FIELD_CHARS + 1)),
+            (prose(MAX_FIELD_CHARS, 1), prose(MAX_FIELD_CHARS + 1, 1)),
+            (table(MAX_RECORD_FIELDS, 2), table(MAX_RECORD_FIELDS + 1, 2)),
+            (table(2, 2), table(2, 3)),
+        ] {
+            assert!(!clipped(&exact), "{}", &exact[..exact.len().min(80)]);
+            assert!(clipped(&over), "{}", &over[..over.len().min(80)]);
+        }
+        // Whitespace past the limit and empty spare cells lose nothing.
+        let padded = list(1, MAX_FIELD_CHARS).replace("</dl>", "  \n </dl>");
+        assert!(!clipped(&padded));
+        assert!(!clipped("<table><tr><th>a<th>b<tr><td>1<td>2<td> </table>"));
+        // A layout table is not a record source, so it is not a cut one.
+        let layout = format!("<table><tr><td>{}</table><p>x", "w ".repeat(MAX_KEY_CHARS));
+        assert!(!clipped(&layout));
     }
 
     #[test]

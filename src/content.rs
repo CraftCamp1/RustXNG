@@ -68,13 +68,7 @@ mod nesting {
     /// Checks the nesting of `body` in one pass, without building a tree.
     pub(super) fn check(body: &str) -> Result<(), String> {
         let bytes = body.as_bytes();
-        // A frameset makes the parser ignore nearly every other tag, so what
-        // the stack below says about its nesting would be wrong.
-        let framesets = (0..bytes.len())
-            .filter(|&at| bytes[at] == b'<' && starts_tag(&bytes[at..], b"<", b"frameset"));
-        if framesets.count() > MAX_HTML_DEPTH / 2 {
-            return Err(too_deep());
-        }
+        let mut framesets = Framesets::default();
         let mut open = OpenElements::default();
         let mut at = 0;
         while let Some(found) = find_byte(bytes, b'<', at) {
@@ -89,6 +83,9 @@ mod nesting {
                 let Some((tag, end)) = Tag::read(bytes, found + 1) else {
                     break;
                 };
+                if tag.name.eq_ignore_ascii_case(b"frameset") {
+                    framesets.start(bytes, found)?;
+                }
                 match open.start(&tag)? {
                     Content::Markup => end,
                     Content::Raw => raw_text_end(bytes, end, tag.name),
@@ -108,6 +105,81 @@ mod nesting {
             };
         }
         Ok(())
+    }
+
+    /// Most `<frameset>` tags a document may hold, nested or not.
+    const MAX_FRAMESETS: usize = MAX_HTML_DEPTH / 2;
+
+    /// The framesets of a document.
+    ///
+    /// A frameset makes the parser ignore nearly every other tag, so what the
+    /// stack of open elements says about the nesting below it would be wrong.
+    #[derive(Default)]
+    struct Framesets {
+        /// Where the tags lie if the first one takes effect, in order.
+        tags: Option<Vec<usize>>,
+        counted_literally: bool,
+    }
+
+    impl Framesets {
+        /// Accounts for the frameset start tag at `at`.
+        fn start(&mut self, bytes: &[u8], at: usize) -> Result<(), String> {
+            let Some(tags) = &self.tags else {
+                self.tags = Some(frameset_tags(bytes, at)?);
+                return Ok(());
+            };
+            // The parser may have ignored the first tag and take effect here,
+            // reading what follows differently: only a plain count is safe.
+            if !self.counted_literally && tags.binary_search(&at).is_err() {
+                let literal = (0..bytes.len())
+                    .filter(|&at| bytes[at] == b'<' && starts_tag(&bytes[at..], b"<", b"frameset"));
+                if literal.count() > MAX_FRAMESETS {
+                    return Err(too_deep());
+                }
+                self.counted_literally = true;
+            }
+            Ok(())
+        }
+    }
+
+    /// The frameset start tags from `at` on, read as inside a frameset.
+    ///
+    /// There only `<noframes>` holds raw text. Scripts and other text-only
+    /// elements are ignored, which makes their content markup.
+    fn frameset_tags(bytes: &[u8], mut at: usize) -> Result<Vec<usize>, String> {
+        let mut tags = Vec::new();
+        while let Some(found) = find_byte(bytes, b'<', at) {
+            let rest = &bytes[found..];
+            let Some(&next) = rest.get(1) else { break };
+            at = if rest.starts_with(b"<!--") {
+                comment_end(bytes, found + 4)
+            } else if next.is_ascii_alphabetic() {
+                let Some((tag, end)) = Tag::read(bytes, found + 1) else {
+                    break;
+                };
+                if tag.name.eq_ignore_ascii_case(b"frameset") {
+                    if tags.len() >= MAX_FRAMESETS {
+                        return Err(too_deep());
+                    }
+                    tags.push(found);
+                }
+                if tag.name.eq_ignore_ascii_case(b"noframes") {
+                    raw_text_end(bytes, end, tag.name)
+                } else {
+                    end
+                }
+            } else if next == b'/' && rest.get(2).is_some_and(u8::is_ascii_alphabetic) {
+                let Some((_, end)) = Tag::read(bytes, found + 2) else {
+                    break;
+                };
+                end
+            } else if matches!(next, b'!' | b'?' | b'/') {
+                find_byte(bytes, b'>', found + 2).map_or(bytes.len(), |end| end + 1)
+            } else {
+                found + 1
+            };
+        }
+        Ok(tags)
     }
 
     fn find_byte(bytes: &[u8], wanted: u8, from: usize) -> Option<usize> {
@@ -1978,8 +2050,8 @@ pub fn main_markdown(html: &Html, base: Option<&url::Url>, max: usize) -> String
     main_markdown_limited(html, base, max).0
 }
 
-/// Most bytes of Markdown rendered when the caller sets no tighter limit, and
-/// the most one line may hold before whitespace is collapsed.
+/// Most UTF-8 bytes of Markdown rendered, whatever the caller's character
+/// limit, and the most one line may hold before whitespace is collapsed.
 const MAX_MARKDOWN_BYTES: usize = 8 * 1024 * 1024;
 
 /// Deepest list or quotation level shown as such; deeper ones keep their text
@@ -1999,8 +2071,9 @@ pub(crate) fn main_markdown_limited(
         base,
         out: String::new(),
         last: None,
-        // One character past the limit is what tells the caller it was hit.
-        room: max.saturating_add(1).min(MAX_MARKDOWN_BYTES),
+        // One past each limit is what tells the caller it was hit.
+        room: max.saturating_add(1),
+        byte_room: MAX_MARKDOWN_BYTES + 1,
         clipped: false,
         line: String::new(),
         line_prefix: String::new(),
@@ -2014,8 +2087,9 @@ pub(crate) fn main_markdown_limited(
     };
     renderer.render(root);
     let Renderer { out, clipped, .. } = renderer;
-    let truncated = clipped || utf8_prefix(&out, max).len() < out.len();
-    (finish_markdown(&out, max, clipped), truncated)
+    let truncated = clipped || prefix_within(&out, max, MAX_MARKDOWN_BYTES).len() < out.len();
+    let markdown = finish_markdown_within(&out, max, MAX_MARKDOWN_BYTES, clipped);
+    (markdown, truncated)
 }
 
 pub(crate) fn code_fence(body: &str) -> String {
@@ -2053,17 +2127,33 @@ pub(crate) fn utf8_prefix(text: &str, max_chars: usize) -> &str {
     &text[..end]
 }
 
+/// The longest prefix within both limits that splits no character.
+fn prefix_within(text: &str, max_chars: usize, max_bytes: usize) -> &str {
+    let prefix = utf8_prefix(text, max_chars);
+    let mut end = prefix.len().min(max_bytes);
+    while !prefix.is_char_boundary(end) {
+        end -= 1;
+    }
+    &prefix[..end]
+}
+
 /// Prefers a complete Markdown line when the output limit cuts a document.
 pub(crate) fn truncate_markdown(markdown: &str, max: usize) -> String {
     finish_markdown(markdown, max, false)
 }
 
 pub(crate) fn finish_markdown(markdown: &str, max: usize, clipped: bool) -> String {
-    let prefix = utf8_prefix(markdown, max);
+    finish_markdown_within(markdown, max, usize::MAX, clipped)
+}
+
+/// [`finish_markdown`] that also keeps the result within `max_bytes`.
+fn finish_markdown_within(markdown: &str, max: usize, max_bytes: usize, clipped: bool) -> String {
+    const ELLIPSIS_BYTES: usize = '…'.len_utf8();
+    let prefix = prefix_within(markdown, max, max_bytes);
     if max == 0 || (!clipped && prefix.len() == markdown.len()) {
         return prefix.to_string();
     }
-    let prefix = utf8_prefix(prefix, max - 1);
+    let prefix = prefix_within(prefix, max - 1, max_bytes.saturating_sub(ELLIPSIS_BYTES));
     let complete = prefix.rsplit_once('\n').map_or("", |(lines, _)| lines);
     let Some((marker, width)) = open_fence(complete) else {
         if complete.trim().is_empty() {
@@ -2071,10 +2161,12 @@ pub(crate) fn finish_markdown(markdown: &str, max: usize, clipped: bool) -> Stri
         }
         return format!("{}\n…", complete.trim_end());
     };
-    if width + 2 >= max {
+    // The closing fence needs its line break and the ellipsis before it.
+    let fence_bytes = width + 1 + ELLIPSIS_BYTES;
+    if width + 2 >= max || fence_bytes >= max_bytes {
         return format!("{}…", prefix.trim_end());
     }
-    let cut = utf8_prefix(prefix, max - width - 2).trim_end();
+    let cut = prefix_within(prefix, max - width - 2, max_bytes - fence_bytes).trim_end();
     let mut out = format!("{cut}…");
     if open_fence(&out) == Some((marker, width)) {
         out.push('\n');
@@ -2161,7 +2253,9 @@ struct Renderer<'a> {
     last: Option<Block>,
     /// Characters `out` may still take; rendering stops when none are left.
     room: usize,
-    /// The document went on past `room`.
+    /// UTF-8 bytes `out` may still take.
+    byte_room: usize,
+    /// The document went on past the room there was.
     clipped: bool,
     line: String,
     /// The `- ` or `3. ` marker of the list item being collected: it lives
@@ -2185,7 +2279,7 @@ impl<'a> Renderer<'a> {
     fn render(&mut self, root: ElementRef<'_>) {
         let mut stack = vec![Walk::Enter((*root, Surroundings::of(root)))];
         while let Some(step) = stack.pop() {
-            if self.room == 0 || self.line.len() > MAX_MARKDOWN_BYTES {
+            if self.is_full() || self.line.len() > MAX_MARKDOWN_BYTES {
                 self.clipped = true;
                 break;
             }
@@ -2415,7 +2509,7 @@ impl<'a> Renderer<'a> {
         }
         let prefix = "> ".repeat(quotes);
         for (index, line) in text.split('\n').enumerate() {
-            if self.room == 0 {
+            if self.is_full() {
                 break;
             }
             if index > 0 {
@@ -2437,10 +2531,20 @@ impl<'a> Renderer<'a> {
 
     /// Appends as much of `text` as there is room for.
     fn push(&mut self, text: &str) {
-        let fitting = utf8_prefix(text, self.room);
-        self.clipped |= fitting.len() < text.len();
-        self.room -= fitting.chars().count();
+        let fitting = prefix_within(text, self.room, self.byte_room);
         self.out.push_str(fitting);
+        if fitting.len() < text.len() {
+            self.clipped = true;
+            // A later, narrower character must not slip in after the gap.
+            self.room = 0;
+            return;
+        }
+        self.room -= fitting.chars().count();
+        self.byte_room -= fitting.len();
+    }
+
+    fn is_full(&self) -> bool {
+        self.room == 0 || self.byte_room == 0
     }
 
     /// Close the inline buffer into a block line. A list item's `line_prefix`
@@ -2492,7 +2596,7 @@ impl<'a> Renderer<'a> {
         let indent = " ".repeat(prefix.chars().count());
         let mut joined = prefix;
         // Every line repeats the indent, so stop at what can still be shown.
-        let enough = self.room.saturating_mul(4);
+        let enough = self.room.saturating_mul(4).min(self.byte_room);
         for (index, line) in lines.enumerate() {
             if joined.len() > enough {
                 break;
