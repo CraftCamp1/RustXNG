@@ -79,6 +79,7 @@ pub fn classify_status(status: u16, body: &str) -> FailureKind {
 /// The HTTP client used by every engine.
 pub struct Network {
     client: reqwest::Client,
+    credentialed_client: reqwest::Client,
     /// Direct-only client for third-party media; no engine host exemptions.
     media_client: reqwest::Client,
     media_proxy_blocked: bool,
@@ -181,8 +182,8 @@ impl Resolve for SharedResolver {
 ///
 /// Those names are trusted configuration: a self-hosted engine may answer
 /// with a private address. Only enabled engines qualify, and only the host
-/// is kept. Redirects, result URLs, media and MCP reads never consult this
-/// list; a redirect that crosses origins to one of these hosts is refused.
+/// is kept. The exemption is limited to initial engine requests and
+/// same-origin engine redirects.
 fn configured_engine_hosts(settings: &Settings) -> Vec<String> {
     let mut hosts: Vec<String> = Vec::new();
     for engine in settings.enabled_engines() {
@@ -213,14 +214,64 @@ fn configured_engine_hosts(settings: &Settings) -> Vec<String> {
     hosts
 }
 
+fn credential_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    matches!(
+        name.as_str(),
+        "appid" | "app_id" | "authtoken" | "accesstoken"
+    ) || name.split(['-', '_']).any(|part| {
+        matches!(
+            part,
+            "auth"
+                | "authorization"
+                | "cookie"
+                | "token"
+                | "secret"
+                | "password"
+                | "key"
+                | "apikey"
+                | "signature"
+                | "credential"
+                | "credentials"
+        )
+    })
+}
+
+pub(crate) fn url_has_credentials(url: &reqwest::Url) -> bool {
+    !url.username().is_empty()
+        || url.password().is_some()
+        || url.query_pairs().any(|(name, _)| credential_name(&name))
+}
+
+fn has_credentials(request: &EngineRequest, url: &reqwest::Url) -> bool {
+    url_has_credentials(url)
+        || !request.cookies.is_empty()
+        || request
+            .headers
+            .iter()
+            .any(|(name, value)| value.is_sensitive() || credential_name(name.as_str()))
+        || request.form.iter().any(|(name, _)| credential_name(name))
+        || request
+            .json
+            .as_ref()
+            .and_then(serde_json::Value::as_object)
+            .is_some_and(|fields| fields.keys().any(|name| credential_name(name)))
+}
+
 fn engine_redirect_policy(
     max_redirects: usize,
     direct: Option<Arc<Matcher>>,
     engine_hosts: Arc<std::collections::BTreeSet<String>>,
+    credentialed: bool,
 ) -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(move |attempt| {
         if attempt.previous().len() >= max_redirects {
             return attempt.error("too many redirects");
+        }
+        if (credentialed || attempt.previous().iter().any(url_has_credentials))
+            && !is_same_origin(attempt.previous().last(), attempt.url())
+        {
+            return attempt.error("credentialed requests require same-origin redirects");
         }
         // A redirect must never switch from a NO_PROXY route to a
         // destination that requires a proxy on the direct client.
@@ -285,13 +336,18 @@ fn build_client(
 ) -> Result<reqwest::Client, NetworkError> {
     let mut builder = reqwest::Client::builder()
         .redirect(redirects)
+        .referer(false)
         .timeout(Duration::from_secs_f64(
             outgoing.max_request_timeout.max(1.0),
         ))
         .connect_timeout(Duration::from_secs_f64(
             (outgoing.request_timeout / 2.0).clamp(1.0, 5.0),
         ))
-        .pool_max_idle_per_host(outgoing.pool_maxsize)
+        .pool_max_idle_per_host(outgoing.pool_connections)
+        .pool_idle_timeout(
+            Duration::try_from_secs_f64(outgoing.keepalive_expiry)
+                .map_err(|_| NetworkError::Build("invalid outgoing.keepalive_expiry".into()))?,
+        )
         .danger_accept_invalid_certs(!outgoing.verify)
         .user_agent(default_user_agent());
     if let Some(path) = &outgoing.ca_bundle {
@@ -356,20 +412,26 @@ impl Network {
         let resolver = crate::fetch::validated_resolver(hosts.clone());
         let engine_hosts = Arc::new(hosts.into_iter().collect::<std::collections::BTreeSet<_>>());
         let system_proxy = Arc::new(Matcher::from_system());
-        let client = build_client(
-            outgoing,
-            None,
-            engine_redirect_policy(
-                outgoing.max_redirects,
-                outgoing.proxies.is_empty().then(|| system_proxy.clone()),
-                engine_hosts.clone(),
-            ),
-            Some(resolver),
-        )?;
+        let build_direct = |credentialed| {
+            build_client(
+                outgoing,
+                None,
+                engine_redirect_policy(
+                    outgoing.max_redirects,
+                    outgoing.proxies.is_empty().then(|| system_proxy.clone()),
+                    engine_hosts.clone(),
+                    credentialed,
+                ),
+                Some(resolver.clone()),
+            )
+        };
+        let client = build_direct(false)?;
+        let credentialed_client = build_direct(true)?;
         let (media_client, media_proxy_blocked) =
             crate::fetch::public_client(outgoing, &[]).map_err(NetworkError::Build)?;
         Ok(Self {
             client,
+            credentialed_client,
             system_proxy,
             engine_hosts,
             media_client,
@@ -452,8 +514,12 @@ impl Network {
     /// Pick the route before DNS. Only a client pinned to a single proxy
     /// may resolve a private proxy name. A direct request to that same name
     /// still uses the validating resolver.
-    fn client_for(&self, url: &str, proxy: Option<&str>) -> Result<reqwest::Client, NetworkError> {
-        let url = reqwest::Url::parse(url).map_err(|err| NetworkError::Build(err.to_string()))?;
+    fn client_for(
+        &self,
+        url: &reqwest::Url,
+        proxy: Option<&str>,
+        credentialed: bool,
+    ) -> Result<reqwest::Client, NetworkError> {
         let explicit = proxy
             .map(str::trim)
             .filter(|value| !value.is_empty())
@@ -471,7 +537,7 @@ impl Network {
             });
         }
         if self.outgoing.proxies.is_empty() {
-            if let Some(route) = self.system_proxy.intercept(&proxy_destination(&url)?) {
+            if let Some(route) = self.system_proxy.intercept(&proxy_destination(url)?) {
                 return self.proxy_client(ProxyKey::System(url.scheme().into()), || {
                     let proxy = configured_proxy("all", &route.uri().to_string())?;
                     Ok(if let Some(header) = route.basic_auth() {
@@ -484,7 +550,11 @@ impl Network {
                 });
             }
         }
-        Ok(self.client.clone())
+        Ok(if credentialed {
+            self.credentialed_client.clone()
+        } else {
+            self.client.clone()
+        })
     }
 
     fn proxy_client(
@@ -501,7 +571,12 @@ impl Network {
         let client = build_client(
             &self.outgoing,
             Some(configured),
-            engine_redirect_policy(self.outgoing.max_redirects, None, self.engine_hosts.clone()),
+            engine_redirect_policy(
+                self.outgoing.max_redirects,
+                None,
+                self.engine_hosts.clone(),
+                false,
+            ),
             None,
         )?;
         if let Ok(mut cache) = self.proxied.lock() {
@@ -586,14 +661,15 @@ impl Network {
         media: bool,
     ) -> Result<EngineResponse, NetworkError> {
         let deadline = tokio::time::Instant::now() + timeout;
+        let url = reqwest::Url::parse(&request.url)
+            .map_err(|error| NetworkError::Build(error.to_string()))?;
+        let host = url.host_str().unwrap_or_default();
         let (client, media_slot) = if media {
             if self.media_proxy_blocked {
                 return Err(NetworkError::Build(
                     "media reads require direct connections; configured proxies cannot validate destinations".into(),
                 ));
             }
-            let url = reqwest::Url::parse(&request.url)
-                .map_err(|error| NetworkError::Build(error.to_string()))?;
             if !crate::fetch::is_fetchable(&url) {
                 return Err(NetworkError::Build(
                     "only public http(s) media can be fetched".into(),
@@ -607,7 +683,20 @@ impl Network {
                 .map_err(|_| NetworkError::Build("media fetch slots are closed".into()))?;
             (self.media_client.clone(), Some(slot))
         } else {
-            (self.client_for(&request.url, proxy)?, None)
+            let configured = self
+                .engine_hosts
+                .contains(&host.trim_end_matches('.').to_ascii_lowercase());
+            if !matches!(url.scheme(), "http" | "https")
+                || (!configured && !crate::fetch::is_fetchable(&url))
+            {
+                return Err(NetworkError::Build(
+                    "engine destination is not allowed".into(),
+                ));
+            }
+            (
+                self.client_for(&url, proxy, has_credentials(&request, &url))?,
+                None,
+            )
         };
         let _media_slot = media_slot;
         let cache_key = cache
@@ -631,7 +720,7 @@ impl Network {
                     .await
                     .map_err(|_| NetworkError::Timeout)?
                 {
-                    debug!(url = %request.url, "cache hit");
+                    debug!(%host, "cache hit");
                     return Ok(cached_response(cached));
                 }
                 // An expired entry is still stored: its validators let the
@@ -687,10 +776,10 @@ impl Network {
                                     .await
                                     .is_err()
                                 {
-                                    debug!(url = %request.url, "cache refresh timed out");
+                                    debug!(%host, "cache refresh timed out");
                                 }
                             }
-                            debug!(url = %request.url, "304 not modified, reusing cached response");
+                            debug!(%host, "304 not modified, reusing cached response");
                             return Ok(cached_response(stale));
                         }
                     }
@@ -717,7 +806,7 @@ impl Network {
                             .await
                             .is_err()
                         {
-                            debug!(url = %request.url, "cache write timed out");
+                            debug!(%host, "cache write timed out");
                         }
                     }
                     // A 429 usually clears within a second. Retrying once keeps
@@ -729,7 +818,7 @@ impl Network {
                         let backoff = parse_retry_after(&response.headers)
                             .unwrap_or(Duration::from_millis(700));
                         if tokio::time::Instant::now() + backoff < deadline {
-                            debug!(url = %request.url, ?backoff, "rate limited, retrying after Retry-After pause");
+                            debug!(%host, ?backoff, "rate limited, retrying after Retry-After pause");
                             tokio::time::sleep(backoff).await;
                             continue;
                         }
@@ -755,7 +844,7 @@ impl Network {
                     if tokio::time::Instant::now() + backoff >= deadline {
                         return Err(error);
                     }
-                    debug!(url = %request.url, %error, "retrying request");
+                    debug!(%host, %error, "retrying request");
                     tokio::time::sleep(backoff).await;
                 }
                 Err(error) => return Err(error),
@@ -824,7 +913,7 @@ impl Network {
                 if error.is_timeout() {
                     NetworkError::Timeout
                 } else {
-                    NetworkError::Transport(error.to_string())
+                    NetworkError::Transport(error.without_url().to_string())
                 }
             })?;
             let status = response.status().as_u16();
@@ -840,7 +929,7 @@ impl Network {
                 while let Some(chunk) = response
                     .chunk()
                     .await
-                    .map_err(|error| NetworkError::Transport(error.to_string()))?
+                    .map_err(|error| NetworkError::Transport(error.without_url().to_string()))?
                 {
                     if chunk.len() > limit - body.len() {
                         return Err(NetworkError::TooLarge(limit));
@@ -852,7 +941,7 @@ impl Network {
                 response
                     .bytes()
                     .await
-                    .map_err(|error| NetworkError::Transport(error.to_string()))?
+                    .map_err(|error| NetworkError::Transport(error.without_url().to_string()))?
                     .to_vec()
             };
             Ok(EngineResponse {
@@ -995,6 +1084,7 @@ const DOCUMENTED_API_SUFFIXES: &[&str] = &[
     "qiita.com",
     "hn.algolia.com",
     "www.ebi.ac.uk",
+    "eutils.ncbi.nlm.nih.gov",
 ];
 
 /// Whether the URL points at a host with a published API policy.
@@ -1049,6 +1139,25 @@ fn build_user_agents() -> Vec<String> {
 mod tests {
     use super::*;
 
+    fn network_for_test_engine(url: &str) -> Network {
+        let mut settings = Settings::defaults();
+        let mut engine = crate::settings::EngineConfig::new("fixture", "mwmbl", "", &["general"]);
+        engine.base_url = Some(url.into());
+        settings.engines = vec![engine];
+        Network::from_settings(&settings).unwrap()
+    }
+
+    #[test]
+    fn authentication_fields_are_recognised_without_matching_search_filters() {
+        let url = reqwest::Url::parse("https://example.com/search?author=rust").unwrap();
+        assert!(!has_credentials(&EngineRequest::get(url.as_str()), &url));
+        let authenticated = EngineRequest::get(url.as_str()).header("X-Auth-Token", "fixture");
+        assert!(has_credentials(&authenticated, &url));
+
+        let keyed = reqwest::Url::parse("https://example.com/search?api%5Fkey=fixture").unwrap();
+        assert!(url_has_credentials(&keyed));
+    }
+
     #[tokio::test]
     async fn invalid_engine_proxy_does_not_contact_origin() {
         use axum::Router;
@@ -1063,8 +1172,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let mut network = Network::from_settings(&Settings::defaults()).unwrap();
-        network.client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let network = network_for_test_engine(&url);
 
         let result = network
             .fetch(
@@ -1076,7 +1184,11 @@ mod tests {
             .await;
         assert!(matches!(result, Err(NetworkError::Build(_))));
         assert!(matches!(
-            network.client_for("http://example.invalid/", Some("ftp://localhost:9000")),
+            network.client_for(
+                &reqwest::Url::parse("http://example.invalid/").unwrap(),
+                Some("ftp://localhost:9000"),
+                false
+            ),
             Err(NetworkError::Build(_))
         ));
         server.abort();
@@ -1175,7 +1287,7 @@ mod tests {
             )
             .await;
         server.abort();
-        assert!(matches!(direct, Err(NetworkError::Transport(_))));
+        assert!(matches!(direct, Err(NetworkError::Build(_))));
         assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
 
@@ -1203,7 +1315,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let network = Network::from_settings(&Settings::defaults()).unwrap();
+        let network = network_for_test_engine(&url);
         let cache = Cache::default();
 
         for (safe, language, form, expected) in [
@@ -1322,9 +1434,8 @@ mod tests {
         let base = format!("http://{}", listener.local_addr().unwrap());
         let url = format!("{base}/feed");
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let mut settings = Settings::defaults();
-        settings.outgoing.retries = 0;
-        let network = Network::from_settings(&settings).unwrap();
+        let mut network = network_for_test_engine(&url);
+        network.retries = 0;
         let cache = Cache::memory(Duration::from_millis(250), 8 * 1024 * 1024);
         let fetch = || {
             network.fetch(
@@ -1396,7 +1507,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let network = Network::from_settings(&Settings::defaults()).unwrap();
+        let network = network_for_test_engine(&url);
         let cache = Cache::memory(Duration::from_millis(250), 8 * 1024 * 1024);
 
         let first = network
@@ -1470,7 +1581,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let network = Network::from_settings(&Settings::defaults()).unwrap();
+        let network = network_for_test_engine(&url);
         let cache = Cache::memory(Duration::from_millis(250), 8 * 1024 * 1024);
 
         let first = network
@@ -1538,7 +1649,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let network = Network::from_settings(&Settings::defaults()).unwrap();
+        let network = network_for_test_engine(&url);
         let cache = Cache::memory(Duration::from_millis(250), 8 * 1024 * 1024);
 
         let first = network
@@ -1623,7 +1734,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let network = Network::from_settings(&Settings::defaults()).unwrap();
+        let network = network_for_test_engine(&url);
         let cache = Cache::memory(Duration::from_millis(250), 8 * 1024 * 1024);
 
         let first = network
@@ -1706,7 +1817,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let network = Network::from_settings(&Settings::defaults()).unwrap();
+        let network = network_for_test_engine(&url);
         let cache = Cache::memory(Duration::from_millis(250), 8 * 1024 * 1024);
 
         let first = network
@@ -1824,25 +1935,7 @@ mod tests {
 
     #[test]
     fn user_agents_are_diverse_and_plausible() {
-        let network = Network {
-            client: reqwest::Client::new(),
-            media_client: reqwest::Client::new(),
-            media_proxy_blocked: false,
-            proxied: std::sync::Mutex::new(std::collections::HashMap::new()),
-            outgoing: crate::settings::Outgoing::default(),
-            user_agents: build_user_agents(),
-            suffix: String::new(),
-            retries: 0,
-            counter: AtomicUsize::new(0),
-            api_agent: identified_user_agent(""),
-            identified: None,
-            host_spacing: Duration::ZERO,
-            host_spacing_overrides: Vec::new(),
-            host_slots: std::sync::Mutex::new(std::collections::HashMap::new()),
-            media_slots: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_MEDIA)),
-            system_proxy: Arc::new(Matcher::from_system()),
-            engine_hosts: Arc::new(std::collections::BTreeSet::new()),
-        };
+        let network = network_with(|_| {});
         let first = network.user_agent();
         let second = network.user_agent();
         assert!(first.starts_with("Mozilla/5.0"));
@@ -1870,6 +1963,13 @@ mod tests {
         engine.base_url = Some(url.clone());
         settings.engines = vec![engine];
         let network = Network::from_settings(&settings).unwrap();
+        let unconfigured = Network::from_settings(&Settings::defaults()).unwrap();
+        assert!(matches!(
+            unconfigured
+                .fetch(EngineRequest::get(&url), Duration::from_secs(2), None, None)
+                .await,
+            Err(NetworkError::Build(_))
+        ));
         assert!(matches!(
             network
                 .fetch_image(EngineRequest::get(&url), Duration::from_secs(2), 32)
@@ -2228,7 +2328,7 @@ mod tests {
         let server = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
-        let network = Network::from_settings(&Settings::defaults()).unwrap();
+        let network = network_for_test_engine(&format!("http://{addr}/"));
         let response = network
             .fetch(
                 EngineRequest::get(format!("http://{addr}/")),
@@ -2300,7 +2400,7 @@ mod tests {
         let server = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
-        let network = Network::from_settings(&Settings::defaults()).unwrap();
+        let network = network_for_test_engine(&format!("http://{addr}/"));
         let refused = network
             .fetch(
                 EngineRequest::get(format!("http://{addr}/search")),
@@ -2327,7 +2427,7 @@ mod tests {
         let server = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
-        let network = Network::from_settings(&Settings::defaults()).unwrap();
+        let network = network_for_test_engine(&format!("http://{addr}/"));
         let result = network
             .fetch(
                 EngineRequest::get(format!("http://{addr}/search")),

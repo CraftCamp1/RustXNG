@@ -413,12 +413,16 @@ impl Query {
         if let Some(language) = self
             .languages
             .first()
-            .filter(|language| language.as_str() != "auto" && language.as_str() != "all")
+            .and_then(|value| language_code_value(value))
+            && !automatic
         {
-            return language.clone();
+            return language;
         }
-        if !automatic && !self.locale.is_empty() {
-            return self.locale.clone();
+        if !automatic
+            && let Some(locale) = language_code_value(&self.locale)
+            && !matches!(locale.as_str(), "auto" | "all")
+        {
+            return locale;
         }
         // Neither the UI nor the request chose a language: follow the query.
         // Japanese and Korean engines answer queries in their own language
@@ -1302,7 +1306,7 @@ pub(crate) fn query_language(query: &str) -> &'static str {
 /// A request language value normalised like a `:lang` code, or `None`
 /// when the value is not a language code (and not `auto` or `all`; upstream
 /// accepts `all` as "every language").
-fn language_code_value(value: &str) -> Option<String> {
+pub(crate) fn language_code_value(value: &str) -> Option<String> {
     let lowered = value.trim().to_lowercase().replace('_', "-");
     if lowered == "auto" || lowered == "all" {
         return Some(lowered);

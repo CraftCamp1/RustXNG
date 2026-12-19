@@ -51,7 +51,8 @@ impl Preferences {
             enabled_plugins: settings.plugins.enabled.clone(),
             disabled_plugins: settings.plugins.disabled.clone(),
             language: settings.search.default_lang.clone(),
-            locale: settings.ui.default_locale.clone(),
+            locale: crate::query::language_code_value(&settings.ui.default_locale)
+                .unwrap_or_default(),
             safesearch: settings.search.safe_search,
             image_proxy: settings.server.image_proxy,
             autocomplete: settings.search.autocomplete.clone(),
@@ -81,7 +82,11 @@ impl Preferences {
                 COOKIE_ENABLED_PLUGINS => preferences.enabled_plugins = split_list(&value),
                 COOKIE_DISABLED_PLUGINS => preferences.disabled_plugins = split_list(&value),
                 COOKIE_LANGUAGE => preferences.language = value,
-                COOKIE_LOCALE => preferences.locale = value,
+                COOKIE_LOCALE => {
+                    if let Some(locale) = crate::query::language_code_value(&value) {
+                        preferences.locale = locale;
+                    }
+                }
                 COOKIE_SAFESEARCH => {
                     preferences.safesearch = value.parse().unwrap_or(preferences.safesearch).min(2)
                 }

@@ -28,7 +28,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, header};
-use sha2::{Digest, Sha256};
 
 use crate::settings::{BotDetection, Settings};
 
@@ -64,8 +63,8 @@ const TOKEN_COOKIE: &str = "limiter_token";
 /// The upper bound of entries kept per sliding window.  Upstream relies on
 /// Valkey expiry; in memory we additionally bound a single flood.
 const MAX_COUNTER_ENTRIES: usize = 4096;
-/// The number of (network, counter) pairs kept before old windows are pruned.
-const MAX_COUNTERS: usize = 10_000;
+const MAX_COUNTERS: usize = 16_384;
+const COUNTER_CLEANUP_INTERVAL: Duration = Duration::from_secs(30);
 
 /// `100::/128` from :rfc:`6666`, used when no client address can be determined.
 const BLACK_HOLE: IpAddr = IpAddr::V6(Ipv6Addr::new(0x0100, 0, 0, 0, 0, 0, 0, 0));
@@ -123,6 +122,7 @@ impl Rules {
             burst_max: max_requests,
             long_window: window,
             long_max: max_requests,
+            api_window: window,
             api_max: max_requests,
             ..Self::default()
         }
@@ -210,6 +210,8 @@ impl LimiterVerdict {
 #[derive(Debug, Default)]
 struct LimiterState {
     counters: HashMap<CounterKey, VecDeque<Instant>>,
+    counter_order: VecDeque<CounterKey>,
+    last_cleanup: Option<Instant>,
     stats: LimiterStats,
 }
 
@@ -225,7 +227,7 @@ pub struct Limiter {
     block_ip: Vec<IpNet>,
     searxng_org: Vec<IpNet>,
     pass_searxng_org: bool,
-    secret_key: Vec<u8>,
+    token_key: [u8; 32],
     state: Mutex<LimiterState>,
 }
 
@@ -341,7 +343,7 @@ impl Limiter {
             block_ip,
             searxng_org,
             pass_searxng_org: botdetection.ip_lists.pass_searxng_org,
-            secret_key: secret_key.as_bytes().to_vec(),
+            token_key: super::image_proxy::purpose_key(secret_key, b"limiter_token"),
             state: Mutex::new(LimiterState::default()),
         }
     }
@@ -365,28 +367,18 @@ impl Limiter {
         let peer = peer.map(normalize_ip);
         let trusted = peer.is_some_and(|ip| self.is_trusted_proxy(ip));
 
-        let mut forwarded = Vec::new();
-        let mut forwarded_valid = true;
-        if let Some(value) = headers.get("x-forwarded-for") {
-            match value.to_str() {
-                Ok(value) => {
-                    for part in value.split(',') {
-                        match part.trim().parse::<IpAddr>() {
-                            Ok(ip) => forwarded.push(normalize_ip(ip)),
-                            Err(_) => {
-                                forwarded_valid = false;
-                                break;
-                            }
-                        }
+        let forwarded = trusted
+            .then(|| {
+                let mut hops = Vec::new();
+                for value in headers.get_all("x-forwarded-for").iter() {
+                    for part in value.to_str().ok()?.split(',') {
+                        hops.push(normalize_ip(part.trim().parse().ok()?));
                     }
                 }
-                Err(_) => forwarded_valid = false,
-            }
-        }
-        if !forwarded_valid {
-            // Upstream discards the whole header when one entry is invalid.
-            forwarded.clear();
-        }
+                Some(hops)
+            })
+            .flatten()
+            .unwrap_or_default();
 
         let x_real_ip = headers
             .get("x-real-ip")
@@ -458,8 +450,8 @@ impl Limiter {
         }
 
         let network = self.network(real_ip);
-        let now = Instant::now();
         let mut state = self.state();
+        let now = Instant::now();
         state.cleanup(now, &self.rules);
 
         // ip_limit.API_WINDOW (only non-html formats).
@@ -665,11 +657,11 @@ impl Limiter {
     }
 
     fn sign(&self, network: &str, expires: u64) -> String {
-        let mut mac = HmacSha256::new(&self.secret_key);
-        mac.update(network.as_bytes());
-        mac.update(b"|");
-        mac.update(expires.to_string().as_bytes());
-        hex(&mac.finalize())
+        let message = format!("{network}|{expires}");
+        hex(&super::image_proxy::hmac_sha256(
+            &self.token_key,
+            message.as_bytes(),
+        ))
     }
 
     fn token_is_valid(&self, network: &str, token: &str) -> bool {
@@ -722,6 +714,14 @@ fn bump(
     now: Instant,
 ) -> (u32, u64) {
     let key = CounterKey::new(network, kind);
+    if !state.counters.contains_key(&key) {
+        if state.counters.len() == MAX_COUNTERS
+            && let Some(oldest) = state.counter_order.pop_front()
+        {
+            state.counters.remove(&oldest);
+        }
+        state.counter_order.push_back(key.clone());
+    }
     let queue = state.counters.entry(key).or_default();
     while let Some(front) = queue.front() {
         if now.duration_since(*front) > window {
@@ -748,20 +748,20 @@ fn bump(
 
 impl LimiterState {
     fn cleanup(&mut self, now: Instant, rules: &Rules) {
-        if self.counters.len() <= MAX_COUNTERS {
+        if self
+            .last_cleanup
+            .is_some_and(|last| now.duration_since(last) < COUNTER_CLEANUP_INTERVAL)
+        {
             return;
         }
+        self.last_cleanup = Some(now);
         self.counters.retain(|key, queue| {
-            let window = key.kind.window(rules);
-            while let Some(front) = queue.front() {
-                if now.duration_since(*front) > window {
-                    queue.pop_front();
-                } else {
-                    break;
-                }
-            }
-            !queue.is_empty()
+            queue
+                .back()
+                .is_some_and(|last| now.duration_since(*last) <= key.kind.window(rules))
         });
+        self.counter_order
+            .retain(|key| self.counters.contains_key(key));
     }
 }
 
@@ -807,46 +807,6 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
         difference |= left ^ right;
     }
     difference == 0
-}
-
-/// Minimal HMAC-SHA256, so the token does not need another dependency.
-struct HmacSha256 {
-    inner: Sha256,
-    outer_key: [u8; 64],
-}
-
-impl HmacSha256 {
-    fn new(key: &[u8]) -> Self {
-        let mut block = [0u8; 64];
-        if key.len() > block.len() {
-            let digest = Sha256::digest(key);
-            block[..digest.len()].copy_from_slice(&digest);
-        } else {
-            block[..key.len()].copy_from_slice(key);
-        }
-        let mut inner = Sha256::new();
-        let mut outer_key = [0u8; 64];
-        for (index, byte) in block.iter().enumerate() {
-            inner.update([*byte ^ 0x36]);
-            outer_key[index] = *byte ^ 0x5c;
-        }
-        Self { inner, outer_key }
-    }
-
-    fn update(&mut self, data: &[u8]) {
-        self.inner.update(data);
-    }
-
-    fn finalize(self) -> [u8; 32] {
-        let inner = self.inner.finalize();
-        let mut outer = Sha256::new();
-        outer.update(self.outer_key);
-        outer.update(inner);
-        let digest = outer.finalize();
-        let mut result = [0u8; 32];
-        result.copy_from_slice(&digest);
-        result
-    }
 }
 
 /// A parsed IPv4 or IPv6 network (CIDR matching for trusted proxies/lists).
@@ -1000,7 +960,7 @@ mod tests {
             block_ip: Vec::new(),
             searxng_org: Vec::new(),
             pass_searxng_org: false,
-            secret_key: b"test-secret".to_vec(),
+            token_key: super::super::image_proxy::purpose_key("test-secret", b"limiter_token"),
             state: Mutex::new(LimiterState::default()),
         }
     }
@@ -1045,6 +1005,48 @@ mod tests {
             limiter.real_ip(Some(ip("198.51.100.7")), &real_ip),
             ip("198.51.100.7")
         );
+    }
+
+    #[test]
+    fn the_rightmost_forwarded_line_is_nearest_the_trusted_peer() {
+        let limiter = test_limiter(rules(), &["10.0.0.0/8"]);
+        let mut forwarded = headers(&[("x-forwarded-for", "203.0.113.9")]);
+        forwarded.append(
+            "x-forwarded-for",
+            HeaderValue::from_static("198.51.100.1, 10.1.2.3"),
+        );
+        assert_eq!(
+            limiter.real_ip(Some(ip("10.1.2.5")), &forwarded),
+            ip("198.51.100.1")
+        );
+    }
+
+    #[test]
+    fn tracked_windows_are_capped_and_expire() {
+        let mut state = LimiterState::default();
+        let window = Duration::from_secs(1);
+        let rules = Rules::legacy(window, 1);
+        let now = Instant::now();
+        state.cleanup(now, &rules);
+        for index in 0..MAX_COUNTERS + 2 {
+            bump(
+                &mut state,
+                &index.to_string(),
+                CounterKind::Api,
+                rules.api_window,
+                now,
+            );
+        }
+        assert_eq!(state.counters.len(), MAX_COUNTERS);
+        assert_eq!(state.counter_order.len(), MAX_COUNTERS);
+        assert!(
+            !state
+                .counters
+                .contains_key(&CounterKey::new("0", CounterKind::Api))
+        );
+        state.cleanup(now + COUNTER_CLEANUP_INTERVAL, &rules);
+        assert!(state.counters.is_empty());
+        assert!(state.counter_order.is_empty());
     }
 
     #[test]

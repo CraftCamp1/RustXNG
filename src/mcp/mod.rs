@@ -38,9 +38,8 @@ use crate::web::scrape_api::{Chunking, ScrapeOptions, fit_pages, single_result};
 
 #[cfg(test)]
 mod benchmark;
-mod budget;
-use budget::TokenBudget;
-pub use budget::{PayloadTokenizer, TokenBudgetInfo};
+use crate::budget::TokenBudget;
+pub use crate::budget::{PayloadTokenizer, TokenBudgetInfo};
 
 /// Results per search when the caller does not ask for a number.
 const DEFAULT_LIMIT: usize = 5;
@@ -273,6 +272,9 @@ pub struct ReadPageOutput {
     pub source_truncated: bool,
     /// True when more page text can be read.
     pub truncated: bool,
+    /// True when the payload budget omitted selected passages.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub evidence_omitted: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub passages: Option<Vec<String>>,
     /// Sentences matching `query`, located in the page text: offsets count
@@ -323,7 +325,7 @@ pub struct ScrapePageArgs {
     /// Maximum tokens in serialized structured JSON: 0 (default, no limit) or
     /// 256..=64000.
     #[serde(default)]
-    #[schemars(range(max = 64000))]
+    #[schemars(schema_with = "optional_token_limit_schema")]
     pub max_tokens: u32,
 }
 
@@ -361,11 +363,18 @@ pub struct ResearchArgs {
     /// Maximum tokens in serialized structured JSON: 0 (default, the server
     /// limit of 16000) or 256..=64000.
     #[serde(default)]
-    #[schemars(range(max = 64000))]
+    #[schemars(schema_with = "optional_token_limit_schema")]
     pub max_tokens: u32,
     /// Encoding behind max_tokens: cl100k_base (also when empty) or o200k_base.
     #[serde(default)]
     pub tokenizer: String,
+}
+
+fn optional_token_limit_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "integer",
+        "anyOf": [{ "const": 0 }, { "minimum": 256, "maximum": 64000 }]
+    })
 }
 
 /// The MCP server: one per connection.
@@ -374,7 +383,7 @@ pub struct McpServer {
     searcher: Arc<Searcher>,
     /// URLs returned by recent searches, oldest first.
     seen: Arc<Mutex<VecDeque<String>>>,
-    pages: crate::fetch::PageReader,
+    pages: Arc<crate::fetch::PageReader>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -400,12 +409,19 @@ impl McpServer {
             searcher.settings.search.page_renderer_command.clone(),
             searcher.settings.search.page_renderer_fallback,
         );
-        Ok(Self {
+        Ok(Self::with_page_reader(searcher, Arc::new(pages)))
+    }
+
+    pub(crate) fn with_page_reader(
+        searcher: Arc<Searcher>,
+        pages: Arc<crate::fetch::PageReader>,
+    ) -> Self {
+        Self {
             searcher,
             seen: Arc::new(Mutex::new(VecDeque::new())),
             pages,
             tool_router: Self::tool_router(),
-        })
+        }
     }
 
     /// Search the web through every enabled engine and return ranked snippets.
@@ -844,6 +860,7 @@ fn read_page_output(
         offset: args.offset,
         text,
         truncated: next_offset.is_some(),
+        evidence_omitted: false,
         source_truncated: page.source_truncated,
         next_offset,
         passages,
@@ -1174,6 +1191,8 @@ fn fit_read_page_payload(
         };
         output.passages = passages;
         output.grounded_passages = grounded;
+        output.evidence_omitted = (omitted_passages && output.passages.is_none())
+            || (omitted_grounded && output.grounded_passages.is_empty());
         let mut low = 0usize;
         let mut high = original_len;
         while low < high {
@@ -1192,8 +1211,6 @@ fn fit_read_page_payload(
             }
         }
         set_read_page_candidate(output, &original, low, original_len, original_next_offset);
-        output.truncated |= omitted_passages && output.passages.is_none();
-        output.truncated |= omitted_grounded && output.grounded_passages.is_empty();
         if fits(output)? && low >= floor.min(original_len) {
             return Ok(());
         }
@@ -1218,7 +1235,7 @@ fn set_read_page_candidate(
     } else {
         original_next_offset
     };
-    output.truncated = output.source_truncated || cut_for_budget || original_next_offset.is_some();
+    output.truncated = output.next_offset.is_some();
 }
 
 /// Take characters `offset..end` of page text that was extracted with a limit
@@ -1515,6 +1532,7 @@ mod tests {
             next_offset: Some(190),
             source_truncated: false,
             truncated: true,
+            evidence_omitted: false,
             passages: None,
             grounded_passages: Vec::new(),
             note: UNTRUSTED.into(),
@@ -1533,6 +1551,28 @@ mod tests {
         let mut impossible = output;
         impossible.url = format!("https://example.test/{}", "u".repeat(500));
         assert!(fit_read_page_payload(&mut impossible, 300, 300, TokenBudget::default()).is_err());
+    }
+
+    #[test]
+    fn omitting_evidence_does_not_create_a_page_continuation() {
+        let mut output = ReadPageOutput {
+            url: "https://example.test/page".into(),
+            offset: 0,
+            text: "Complete final page.".into(),
+            next_offset: None,
+            source_truncated: false,
+            truncated: false,
+            evidence_omitted: false,
+            passages: Some(vec!["passage ".repeat(300)]),
+            grounded_passages: Vec::new(),
+            note: UNTRUSTED.into(),
+            token_budget: None,
+        };
+        fit_read_page_payload(&mut output, 500, 500, TokenBudget::default()).unwrap();
+        assert_eq!(output.text, "Complete final page.");
+        assert!(output.evidence_omitted);
+        assert!(!output.truncated);
+        assert_eq!(output.next_offset, None);
     }
 
     #[test]
@@ -1573,6 +1613,7 @@ mod tests {
                 next_offset: Some(20_000),
                 source_truncated: false,
                 truncated: true,
+                evidence_omitted: false,
                 passages: Some(vec!["末尾にも重要な根拠があります。".into()]),
                 grounded_passages: Vec::new(),
                 note: UNTRUSTED.into(),
@@ -1604,6 +1645,7 @@ mod tests {
             next_offset: None,
             source_truncated: false,
             truncated: false,
+            evidence_omitted: false,
             passages: None,
             grounded_passages: Vec::new(),
             note: UNTRUSTED.into(),

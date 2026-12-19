@@ -224,7 +224,6 @@ async fn tools_are_listed_read_only_with_schemas() {
         ("depth", 1, Some(1), 3),
         ("max_queries", 3, Some(1), 10),
         ("max_sources", 8, Some(1), 20),
-        ("max_tokens", 0, Some(0), 64_000),
     ] {
         let property = &research["properties"][name];
         assert_eq!(property["default"], default, "{property}");
@@ -235,7 +234,12 @@ async fn tools_are_listed_read_only_with_schemas() {
         let input = serde_json::to_value(&*tool(name).input_schema).unwrap();
         let budget = &input["properties"]["max_tokens"];
         assert_eq!(budget["type"], "integer", "{name}: {budget}");
-        // The gap between 0 and 256 is stated, as the range cannot show it.
+        assert_eq!(budget["default"], 0, "{name}: {budget}");
+        assert_eq!(
+            budget["anyOf"],
+            json!([{"const": 0}, {"minimum": 256, "maximum": 64000}]),
+            "{name}: {budget}"
+        );
         let description = budget["description"].as_str().unwrap();
         assert!(description.contains("0 (default"), "{name}: {description}");
         assert!(description.contains("256..=64000"), "{name}: {description}");

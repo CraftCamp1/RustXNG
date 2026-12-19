@@ -49,6 +49,22 @@ async fn extract_with_command(
     Ok(crate::content::truncate(&text, max_chars))
 }
 
+pub(super) fn safe_child_env(command: &mut Command) -> &mut Command {
+    command.env_clear().envs(
+        [
+            "PATH",
+            "HOME",
+            "TMPDIR",
+            "LANG",
+            "LC_ALL",
+            "TZ",
+            "LD_LIBRARY_PATH",
+        ]
+        .into_iter()
+        .filter_map(|name| std::env::var_os(name).map(|value| (name, value))),
+    )
+}
+
 async fn extract_document_with_command(
     bytes: Vec<u8>,
     max_chars: usize,
@@ -63,7 +79,7 @@ async fn extract_document_with_command(
     .await
     .map_err(|error| format!("PDF preparation failed: {error}"))?
     .map_err(|error| format!("PDF preparation failed: {error}"))?;
-    let mut child = command
+    let mut child = safe_child_env(&mut command)
         .args(["-enc", "UTF-8", "-", "-"])
         .stdin(Stdio::from(input))
         .stdout(Stdio::piped())

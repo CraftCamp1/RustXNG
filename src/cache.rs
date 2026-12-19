@@ -998,7 +998,11 @@ mod valkey_tests {
             .await
             .unwrap();
         });
-        let network = Network::from_settings(&crate::settings::Settings::defaults()).unwrap();
+        let mut settings = crate::settings::Settings::defaults();
+        let mut engine = crate::settings::EngineConfig::new("fixture", "mwmbl", "", &["general"]);
+        engine.base_url = Some(url.clone());
+        settings.engines = vec![engine];
+        let network = Network::from_settings(&settings).unwrap();
         let mut outcomes = Vec::new();
         for stall_write in [false, true] {
             let redis = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

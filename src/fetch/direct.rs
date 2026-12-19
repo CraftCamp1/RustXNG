@@ -314,6 +314,16 @@ fn public_client_with_redirects(
     let checked_redirects = reqwest::redirect::Policy::custom(|attempt| {
         if attempt.previous().len() >= MAX_REDIRECTS {
             attempt.error("too many redirects")
+        } else if attempt
+            .previous()
+            .iter()
+            .any(crate::network::url_has_credentials)
+            && attempt
+                .previous()
+                .last()
+                .is_some_and(|previous| previous.origin() != attempt.url().origin())
+        {
+            attempt.error("credentialed requests require same-origin redirects")
         } else if is_fetchable(attempt.url()) {
             attempt.follow()
         } else {
@@ -327,10 +337,16 @@ fn public_client_with_redirects(
     };
     let mut builder = reqwest::Client::builder()
         .no_proxy()
+        .referer(false)
         .redirect(redirects)
         .dns_resolver(Arc::new(PublicResolver(resolver)))
         .timeout(FETCH_TIMEOUT)
         .connect_timeout(Duration::from_secs(4))
+        .pool_max_idle_per_host(outgoing.pool_connections)
+        .pool_idle_timeout(
+            Duration::try_from_secs_f64(outgoing.keepalive_expiry)
+                .map_err(|_| "invalid outgoing.keepalive_expiry")?,
+        )
         .danger_accept_invalid_certs(!outgoing.verify)
         .user_agent(crate::network::identified_user_agent(&outgoing.contact));
     if !outgoing.enable_http2 {
@@ -698,7 +714,12 @@ type ExtractedCache = Arc<Mutex<ExtractedPages>>;
 /// robots.txt policies by site, with the time they were fetched.
 type RobotsCache = HashMap<String, (Instant, Arc<crate::robots::Robots>)>;
 
-/// Fetches pages and keeps their extracted text for the session.
+struct FetchValidators<'a> {
+    conditional: &'a ConditionalHeaders,
+    cache_key: Option<&'a str>,
+}
+
+/// Fetches pages and caches their extracted text.
 #[derive(Clone)]
 pub struct PageReader {
     client: reqwest::Client,
@@ -778,8 +799,7 @@ impl PageReader {
         self
     }
 
-    /// HTTP callers preserve their configured cache expiry; MCP callers keep
-    /// the same response while paging within their session.
+    /// Applies the configured cache expiry to the shared page reader.
     pub fn with_cache_ttl(self, ttl: Duration) -> Self {
         let max_bytes = self.page_cache.max_bytes();
         self.with_page_cache(PageCache::new(max_bytes, ttl))
@@ -847,16 +867,12 @@ impl PageReader {
         if !is_fetchable(&parsed) {
             return Err("only public http(s) pages can be read".into());
         }
-        let _permit = self
-            .permits
-            .acquire()
-            .await
-            .map_err(|error| error.to_string())?;
         let key = PageCache::key(&parsed, language.as_str());
         if let Some(source) = &self.source {
             if let Some(page) = self.extracted_page(&key, max_chars, None) {
                 return Ok(page);
             }
+            let _permit = self.acquire_fetch_permit().await?;
             let mut page = source.fetch(&parsed, max_chars).await?;
             page.fetched_at
                 .get_or_insert_with(crate::evidence::now_rfc3339);
@@ -866,15 +882,23 @@ impl PageReader {
         }
         // Revalidating a cached redirect may fetch robots.txt for every hop, so
         // it shares one deadline with the fetch it can fall back to.
+        let mut permit = None;
         let outcome = tokio::time::timeout(FETCH_TIMEOUT, async {
-            if let Some(page) = self.permitted_redirected_page(&key, max_chars).await {
+            if let Some(page) = self.permitted_redirected_page(&key, max_chars).await? {
                 return Ok(ReadOutcome::Extracted(page));
             }
             // The direct fetch checks robots.txt on the initial URL and every
             // redirect before sending a page request.
-            self.fetch_cached(parsed, language, false, None, &ConditionalHeaders::NONE)
-                .await
-                .map(|fetched| ReadOutcome::Fetched(Box::new(fetched)))
+            self.fetch_cached(
+                parsed,
+                language,
+                false,
+                None,
+                &ConditionalHeaders::NONE,
+                &mut permit,
+            )
+            .await
+            .map(|fetched| ReadOutcome::Fetched(Box::new(fetched)))
         })
         .await
         .map_err(|_| "the page took too long to load".to_string())??;
@@ -1002,16 +1026,23 @@ impl PageReader {
 
     /// The session's text of a redirected page, while it is fresh and every
     /// hop is still a public address that robots.txt lets us read.
-    async fn permitted_redirected_page(&self, key: &str, max_chars: usize) -> Option<PageContent> {
-        let (page, chain, expires_at) = self.extracted_redirected_page(key, max_chars)?;
+    async fn permitted_redirected_page(
+        &self,
+        key: &str,
+        max_chars: usize,
+    ) -> Result<Option<PageContent>, String> {
+        let Some((page, chain, expires_at)) = self.extracted_redirected_page(key, max_chars) else {
+            return Ok(None);
+        };
+        let _permit = self.acquire_fetch_permit().await?;
         for hop in &chain {
             if !is_fetchable(hop) || !self.robots_allow(hop).await {
                 self.remove_extracted(key);
-                return None;
+                return Ok(None);
             }
         }
         // Waiting for robots.txt may have outlived the entry.
-        (Instant::now() < expires_at).then_some(page)
+        Ok((Instant::now() < expires_at).then_some(page))
     }
 
     fn extracted_redirected_page(
@@ -1279,14 +1310,10 @@ impl PageReader {
         if !is_fetchable(&parsed) {
             return Err("only public http(s) pages can be read".into());
         }
-        let _permit = self
-            .permits
-            .acquire()
-            .await
-            .map_err(|error| error.to_string())?;
+        let mut permit = None;
         let Fetched { mut body, hops, .. } = tokio::time::timeout(
             FETCH_TIMEOUT,
-            self.fetch_cached(parsed, language, true, origin, conditional),
+            self.fetch_cached(parsed, language, true, origin, conditional, &mut permit),
         )
         .await
         .map_err(|_| "the page took too long to load".to_string())??;
@@ -1411,19 +1438,32 @@ impl PageReader {
     /// Fetch through the isolated page cache. Caller-supplied conditional
     /// requests and origin-bound crawl fetches bypass it because their 304
     /// and redirect semantics belong to the caller rather than the cache.
-    async fn fetch_cached(
-        &self,
+    async fn fetch_cached<'a>(
+        &'a self,
         url: reqwest::Url,
         language: &AcceptLanguage,
         markup: bool,
         origin: Option<&reqwest::Url>,
         conditional: &ConditionalHeaders,
+        permit: &mut Option<tokio::sync::SemaphorePermit<'a>>,
     ) -> Result<Fetched, String> {
         let key = PageCache::key(&url, language.as_str());
         let _guard = self.page_cache.inflight(&key).await;
+        // Wait for the cache key first so retries can reacquire a fetch permit.
+        *permit = Some(self.acquire_fetch_permit().await?);
         if origin.is_some() || !conditional.is_unconditional() {
             return self
-                .fetch(url, language, markup, origin, conditional, None)
+                .fetch(
+                    url,
+                    language,
+                    markup,
+                    origin,
+                    FetchValidators {
+                        conditional,
+                        cache_key: None,
+                    },
+                    permit,
+                )
                 .await;
         }
         let matches_request = |page: &ServedPage| {
@@ -1467,7 +1507,17 @@ impl PageReader {
                 }
             });
         let mut fetched = self
-            .fetch(url, language, markup, None, &conditional, Some(&key))
+            .fetch(
+                url,
+                language,
+                markup,
+                None,
+                FetchValidators {
+                    conditional: &conditional,
+                    cache_key: Some(&key),
+                },
+                permit,
+            )
             .await?;
         if let PageBody::NotModified {
             last_modified,
@@ -1567,18 +1617,31 @@ impl PageReader {
         Ok(())
     }
 
+    async fn acquire_fetch_permit(&self) -> Result<tokio::sync::SemaphorePermit<'_>, String> {
+        tokio::time::timeout(Duration::from_secs(2), self.permits.acquire())
+            .await
+            .map_err(
+                |_| "the page could not be fetched: fetch capacity is temporarily unavailable",
+            )?
+            .map_err(|error| error.to_string())
+    }
+
     /// `markup` widens the accepted media types for [`Self::raw`]: XML
     /// documents (sitemaps) and untyped `octet-stream` bodies, which are
     /// sniffed for the PDF magic below like any other response.
-    async fn fetch(
-        &self,
+    async fn fetch<'a>(
+        &'a self,
         mut url: reqwest::Url,
         language: &AcceptLanguage,
         markup: bool,
         origin: Option<&reqwest::Url>,
-        conditional: &ConditionalHeaders,
-        cache_key: Option<&str>,
+        validators: FetchValidators<'_>,
+        permit: &mut Option<tokio::sync::SemaphorePermit<'a>>,
     ) -> Result<Fetched, String> {
+        let FetchValidators {
+            conditional,
+            cache_key,
+        } = validators;
         let mut redirects: u16 = 0;
         let mut epoch = cache_key.map_or(0, |key| *self.lock_extracted().epoch(key));
         let mut chain: Vec<reqwest::Url> = Vec::new();
@@ -1622,11 +1685,9 @@ impl PageReader {
             } else {
                 request
             };
-            let received = language
-                .apply(request)
-                .send()
-                .await
-                .map_err(|error| format!("the page could not be fetched: {error}"))?;
+            let received = language.apply(request).send().await.map_err(|error| {
+                format!("the page could not be fetched: {}", error.without_url())
+            })?;
             let received_at = Instant::now();
             let status = received.status();
             let policy = cache_policy(received.headers());
@@ -1685,7 +1746,10 @@ impl PageReader {
                     .and_then(|value| value.trim().parse::<u64>().ok())
             {
                 rate_retried = true;
+                drop(received);
+                drop(permit.take());
                 tokio::time::sleep(Duration::from_secs(seconds).min(MAX_RETRY_AFTER)).await;
+                *permit = Some(self.acquire_fetch_permit().await?);
                 continue;
             }
             break (received, policy, expires_at);
@@ -2121,6 +2185,19 @@ mod tests {
         ] {
             assert!(is_global(public.parse().unwrap()), "{public}");
         }
+    }
+
+    #[tokio::test]
+    async fn fetch_queue_times_out_when_all_permits_are_held() {
+        let reader = PageReader::new(&crate::settings::Outgoing::default(), &[]).unwrap();
+        let _permits = reader
+            .permits
+            .acquire_many(MAX_CONCURRENT as u32)
+            .await
+            .unwrap();
+        let error = reader.acquire_fetch_permit().await.unwrap_err();
+        assert!(error.contains("fetch capacity is temporarily unavailable"));
+        assert_eq!(classify_fetch_error(&error), "fetch_failed");
     }
 
     #[test]

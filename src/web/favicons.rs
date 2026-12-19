@@ -22,7 +22,9 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
 use super::AppState;
-use super::image_proxy::{image_content_type, image_response, is_public_url, is_valid, signature};
+use super::image_proxy::{
+    image_content_type, image_response, is_public_url, sign_for, valid_signature,
+};
 use crate::engine::EngineRequest;
 
 /// The path of the favicon proxy (upstream's 'favicon_proxy' route).
@@ -55,17 +57,15 @@ pub fn origin_of(url: &str) -> Option<String> {
     if !matches!(parsed.scheme(), "http" | "https") {
         return None;
     }
-    let host = parsed.host_str()?;
-    // An IPv6 host has to keep its brackets in the origin.
-    let host = if host.contains(':') {
-        format!("[{host}]")
-    } else {
-        host.to_string()
-    };
-    match parsed.port() {
-        Some(port) => Some(format!("{}://{}:{}", parsed.scheme(), host, port)),
-        None => Some(format!("{}://{}", parsed.scheme(), host)),
-    }
+    Some(parsed.origin().ascii_serialization())
+}
+
+fn signature(secret: &str, origin: &str) -> String {
+    sign_for(secret, b"favicon_proxy", origin)
+}
+
+fn is_valid(secret: &str, origin: &str, candidate: &str) -> bool {
+    valid_signature(&signature(secret, origin), candidate)
 }
 
 /// The signed favicon proxy URL of a result URL, used by the templates.
@@ -181,6 +181,10 @@ mod tests {
             origin_of("http://example.com:8080/x").as_deref(),
             Some("http://example.com:8080")
         );
+        assert_eq!(
+            origin_of("https://[2606:4700::1111]:8443/icon").as_deref(),
+            Some("https://[2606:4700::1111]:8443")
+        );
         assert_eq!(origin_of("ftp://example.com/x"), None);
         assert_eq!(origin_of("not a url"), None);
         assert_eq!(origin_of("file:///etc/passwd"), None);
@@ -201,6 +205,11 @@ mod tests {
         let h = link.rsplit_once("&h=").unwrap().1;
         assert!(is_valid(&secret(), "https://example.com", h));
         assert!(!is_valid(&secret(), "https://example.org", h));
+        assert!(!super::super::image_proxy::is_valid(
+            &secret(),
+            "https://example.com",
+            h
+        ));
         assert_eq!(h.len(), 64);
     }
 

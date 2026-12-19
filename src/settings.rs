@@ -76,16 +76,35 @@ pub enum SettingsError {
         #[source]
         source: std::io::Error,
     },
-    #[error("invalid settings file: {0}")]
+    #[error("invalid settings file{}", toml_error_location(.0))]
     Parse(#[from] toml::de::Error),
     #[error("invalid settings: {0}")]
     Validation(String),
 }
 
+fn toml_error_location(error: &toml::de::Error) -> String {
+    // Both the source excerpt and the parser message can include config values.
+    let diagnostic = error.to_string();
+    let location = diagnostic
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("TOML parse error at line "))
+        .and_then(|line| line.split_once(", column "))
+        .and_then(|(line, column)| {
+            Some((line.parse::<usize>().ok()?, column.parse::<usize>().ok()?))
+        });
+    location.map_or_else(String::new, |(line, column)| {
+        format!(" at line {line}, column {column}")
+    })
+}
+
+const SETTINGS_SCHEMA_VERSION: u32 = 1;
+
 /// Top level settings object.
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Settings {
+    pub settings_schema_version: u32,
     /// When true the engines of the defaults and of the user file are merged.
     pub use_default_settings: Option<bool>,
     pub general: General,
@@ -112,6 +131,28 @@ pub struct Settings {
     /// Accepted for compatibility with SearXNG configs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doi_resolvers: Option<toml::Table>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            settings_schema_version: SETTINGS_SCHEMA_VERSION,
+            use_default_settings: None,
+            general: General::default(),
+            server: Server::default(),
+            search: Search::default(),
+            ui: Ui::default(),
+            outgoing: Outgoing::default(),
+            engines: Vec::new(),
+            plugins: Plugins::default(),
+            cache: CacheSettings::default(),
+            research: ResearchSettings::default(),
+            fetch: FetchSettings::default(),
+            mcp: McpSettings::default(),
+            categories_as_tabs: Vec::new(),
+            doi_resolvers: None,
+        }
+    }
 }
 
 pub(crate) const MAX_RESEARCH_DEADLINE: u64 = 3600;
@@ -1284,6 +1325,16 @@ impl Settings {
 
     /// Validate the settings the way upstream does before starting.
     pub fn validate(&self) -> Result<(), SettingsError> {
+        if self.settings_schema_version != SETTINGS_SCHEMA_VERSION {
+            return Err(SettingsError::Validation(format!(
+                "settings_schema_version must be {SETTINGS_SCHEMA_VERSION}"
+            )));
+        }
+        if std::time::Duration::try_from_secs_f64(self.outgoing.keepalive_expiry).is_err() {
+            return Err(SettingsError::Validation(
+                "outgoing.keepalive_expiry must be a finite, nonnegative duration".into(),
+            ));
+        }
         if let Some(engine) = self
             .engines
             .iter()
@@ -1706,9 +1757,6 @@ impl Settings {
         // the built-in default is called out instead of silently doing nothing.
         let unimplemented =
             |key: &str| format!("{key} is accepted for compatibility but not implemented");
-        if self.general.debug {
-            warnings.push(unimplemented("general.debug"));
-        }
         if self
             .server
             .http_protocol_version
@@ -1716,13 +1764,6 @@ impl Settings {
             .is_some_and(|value| !value.is_empty())
         {
             warnings.push(unimplemented("server.http_protocol_version"));
-        }
-        let outgoing = Outgoing::default();
-        if self.outgoing.pool_connections != outgoing.pool_connections {
-            warnings.push(unimplemented("outgoing.pool_connections"));
-        }
-        if self.outgoing.keepalive_expiry != outgoing.keepalive_expiry {
-            warnings.push(unimplemented("outgoing.keepalive_expiry"));
         }
         if self.ui.search_on_category_select != Ui::default().search_on_category_select {
             warnings.push(unimplemented("ui.search_on_category_select"));
@@ -2865,9 +2906,16 @@ engines:
         let warnings = settings.warnings();
         for key in [
             "general.debug",
-            "server.http_protocol_version",
             "outgoing.pool_connections",
             "outgoing.keepalive_expiry",
+        ] {
+            assert!(
+                !warnings.iter().any(|warning| warning.contains(key)),
+                "{key}: {warnings:?}"
+            );
+        }
+        for key in [
+            "server.http_protocol_version",
             "ui.search_on_category_select",
             "ui.hotkeys",
             "doi_resolvers",

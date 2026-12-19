@@ -149,6 +149,22 @@ fn parse_args() -> Result<Option<Args>, String> {
     Ok(Some(args))
 }
 
+fn init_tracing(debug: bool) {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+                tracing_subscriber::EnvFilter::new(if debug {
+                    "info,rustxng=debug"
+                } else {
+                    "info"
+                })
+            }),
+        )
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .init();
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let args = match parse_args() {
@@ -188,19 +204,8 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     }
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                // Default to info: debug logs name engines and carry error text that
-                // can include query URLs, which is not something a default install
-                // should write to journals. Opt in with RUST_LOG when debugging.
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .with_writer(std::io::stderr)
-        .with_ansi(false)
-        .init();
-
     if let Some(install) = args.update {
+        init_tracing(false);
         return match rustxng::update::run(install).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
@@ -230,6 +235,7 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    init_tracing(settings.general.debug);
     // A probe never listens, so it must not fail on an unusable listener
     // address: the health of the engines is what it reports.
     let address = if args.check_engines {
@@ -295,6 +301,7 @@ async fn main() -> ExitCode {
         let circuit = &searcher.settings.search.circuit;
         let report = serde_json::json!({
             "profile": profile.name(),
+            "settings_schema_version": readiness.settings_schema_version,
             "ready": readiness.ready,
             "engines": readiness.engines,
             "local_index": readiness.local_index,

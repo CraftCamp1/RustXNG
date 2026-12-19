@@ -10,6 +10,7 @@ use crate::settings::{SearchMode, Settings};
 /// Outcome of evaluating a configuration without contacting any provider.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct Readiness {
+    pub settings_schema_version: u32,
     pub ready: bool,
     /// Number of engines the registry built from the configuration.
     pub engines: usize,
@@ -47,6 +48,7 @@ impl Readiness {
             ]
         };
         Self {
+            settings_schema_version: settings.settings_schema_version,
             ready,
             engines,
             local_index,
@@ -67,6 +69,7 @@ mod tests {
         assert_eq!(
             Readiness::evaluate(&settings, 1, None),
             Readiness {
+                settings_schema_version: 1,
                 ready: true,
                 engines: 1,
                 local_index: false,

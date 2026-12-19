@@ -50,15 +50,24 @@ pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
     outer.finalize().into()
 }
 
-/// Hex encoded HMAC-SHA256 signature of a URL.
-pub fn signature(secret: &str, url: &str) -> String {
-    let digest = hmac_sha256(secret.as_bytes(), url.as_bytes());
+pub(super) fn purpose_key(secret: &str, purpose: &[u8]) -> [u8; 32] {
+    let mut key = Sha256::new();
+    key.update(secret.as_bytes());
+    key.update(purpose);
+    key.finalize().into()
+}
+
+pub(super) fn sign_for(secret: &str, purpose: &[u8], url: &str) -> String {
+    let digest = hmac_sha256(&purpose_key(secret, purpose), url.as_bytes());
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// Constant time comparison of a URL signature.
-pub fn is_valid(secret: &str, url: &str, candidate: &str) -> bool {
-    let expected = signature(secret, url);
+/// Signs an image proxy URL.
+pub fn signature(secret: &str, url: &str) -> String {
+    sign_for(secret, b"image_proxy", url)
+}
+
+pub(super) fn valid_signature(expected: &str, candidate: &str) -> bool {
     if expected.len() != candidate.len() {
         return false;
     }
@@ -67,6 +76,11 @@ pub fn is_valid(secret: &str, url: &str, candidate: &str) -> bool {
         .zip(candidate.bytes())
         .fold(0u8, |acc, (a, b)| acc | (a ^ b))
         == 0
+}
+
+/// Verifies an image proxy signature.
+pub fn is_valid(secret: &str, url: &str, candidate: &str) -> bool {
+    valid_signature(&signature(secret, url), candidate)
 }
 
 /// The signed proxy URL of an image, used by the templates.

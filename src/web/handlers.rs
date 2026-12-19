@@ -228,12 +228,12 @@ async fn run_search(
         &searcher.registry,
         &preferences.disabled_engines,
     );
-    query.locale = params
-        .locale
-        .clone()
-        .filter(|value| !value.is_empty())
-        .or_else(|| Some(preferences.locale.clone()).filter(|value| !value.is_empty()))
-        .unwrap_or_default();
+    let locale = match requested_locale(params.locale.as_deref()) {
+        Ok(locale) => locale,
+        Err(message) => return format_error(&state, &format, StatusCode::BAD_REQUEST, message),
+    };
+    let explicit_locale = locale.is_some();
+    query.locale = locale.unwrap_or_else(|| preferences.locale.clone());
     // Upstream `parse_lang`: `:lang` bang > `language` parameter > language
     // preference. Until now the parameter was only echoed back into the
     // paging links and never reached the engines.
@@ -247,13 +247,7 @@ async fn run_search(
     // Most engines take their language/region from `query.locale`, so an
     // explicitly requested language doubles as the locale — unless the
     // caller picked a locale as well.
-    if language_requested
-        && params
-            .locale
-            .as_deref()
-            .map(|value| value.is_empty())
-            .unwrap_or(true)
-    {
+    if language_requested && !explicit_locale {
         if let Some(language) = query.languages.first() {
             query.locale = if language == "auto" {
                 query.engine_language()
@@ -262,13 +256,7 @@ async fn run_search(
             };
         }
     }
-    query.follow_query_script(
-        language_requested
-            || params
-                .locale
-                .as_deref()
-                .is_some_and(|value| !value.is_empty()),
-    );
+    query.follow_query_script(language_requested || explicit_locale);
     query.pageno = params.pageno.unwrap_or(1).max(1);
     query.time_range = params.time_range.as_deref().and_then(TimeRange::parse);
     query.safesearch = params.safesearch.unwrap_or(preferences.safesearch).min(2);
@@ -583,6 +571,13 @@ const AUTOCOMPLETE_DEADLINE: std::time::Duration = std::time::Duration::from_sec
 /// the value is interpolated into upstream request URLs.
 const MAX_AUTOCOMPLETE_QUERY_CHARS: usize = 256;
 
+fn requested_locale(locale: Option<&str>) -> Result<Option<String>, &'static str> {
+    locale
+        .filter(|value| !value.is_empty())
+        .map(|value| crate::query::language_code_value(value).ok_or("invalid locale"))
+        .transpose()
+}
+
 /// `GET /autocompleter`.
 pub async fn autocompleter(
     State(state): State<AppState>,
@@ -608,6 +603,10 @@ pub async fn autocompleter(
         return axum::Json(Vec::<String>::new()).into_response();
     }
     let preferences = preferences_of(&headers, &state);
+    let locale = match requested_locale(params.locale.as_deref()) {
+        Ok(locale) => locale.unwrap_or_else(|| preferences.locale.clone()),
+        Err(message) => return format_error(&state, "json", StatusCode::BAD_REQUEST, message),
+    };
     let parsed = SearchQuery::parse(
         &query,
         &state.searcher.registry,
@@ -624,11 +623,7 @@ pub async fn autocompleter(
     if backend == "none" || backend.is_empty() {
         return axum::Json(Vec::<String>::new()).into_response();
     }
-    let locale = params
-        .locale
-        .clone()
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| preferences.locale.clone());
+
     // `backend=` is caller input: keep only names this build actually knows,
     // once each, so a long list cannot turn one request into many outbound
     // calls. Unknown names used to fall through to DuckDuckGo.
@@ -871,8 +866,10 @@ pub async fn preferences_post(
     if let Some(language) = value("language") {
         preferences.language = language;
     }
-    if let Some(locale) = value("locale") {
-        preferences.locale = locale;
+    match requested_locale(value("locale").as_deref()) {
+        Ok(Some(locale)) => preferences.locale = locale,
+        Ok(None) => {}
+        Err(message) => return format_error(&state, "html", StatusCode::BAD_REQUEST, message),
     }
     if let Some(safesearch) = value("safesearch").and_then(|value| value.parse::<u8>().ok()) {
         preferences.safesearch = safesearch.min(2);
@@ -1625,6 +1622,7 @@ mod tests {
             error: 1,
         };
         let readiness = crate::diagnostics::Readiness {
+            settings_schema_version: 1,
             ready: true,
             engines: 1,
             local_index: false,
