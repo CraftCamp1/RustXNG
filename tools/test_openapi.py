@@ -10,6 +10,35 @@ ROOT = Path(__file__).resolve().parent.parent
 SPEC = yaml.safe_load((ROOT / "docs" / "openapi.yaml").read_text(encoding="utf-8"))
 HANDLERS = (ROOT / "src" / "web" / "handlers.rs").read_text(encoding="utf-8")
 ROUTER = (ROOT / "src" / "web" / "mod.rs").read_text(encoding="utf-8")
+MCP_HTTP = (ROOT / "src" / "web" / "mcp_http.rs").read_text(encoding="utf-8")
+
+# Routes that answer machines (JSON/SSE/OpenMetrics) rather than browsers.
+# `/mcp` is nested in mcp_http.rs, every other one is a `.route()` in mod.rs.
+MACHINE_FACING_PATHS = (
+    "/search",
+    "/autocompleter",
+    "/config",
+    "/stats/errors",
+    "/metrics",
+    "/research",
+    "/map",
+    "/extract",
+    "/crawl",
+    "/scrape",
+    "/healthz",
+    "/readyz",
+    "/mcp",
+)
+
+
+def router_paths() -> set[str]:
+    """Every path the HTTP router serves, including the nested MCP endpoint."""
+    paths = set(re.findall(r'\.route\(\s*"(/[^"]*)"', ROUTER))
+    mcp = re.search(r'pub const PATH: &str = "(/[^"]*)";', MCP_HTTP)
+    if mcp is None:
+        raise AssertionError("no MCP PATH constant in src/web/mcp_http.rs")
+    paths.add(mcp.group(1))
+    return paths
 
 METHODS = ("get", "post", "put", "patch", "delete")
 SCHEMAS = SPEC["components"]["schemas"]
@@ -244,9 +273,18 @@ class OpenApiContractTests(unittest.TestCase):
                 self.assertEqual(body, {"$ref": "#/components/schemas/Error"}, f"{path} {status}")
 
     def test_documented_paths_are_routes_of_the_router(self) -> None:
-        routes = set(re.findall(r'\.route\(\s*"(/[^"]*)"', ROUTER))
+        routes = router_paths()
         for path in SPEC["paths"]:
             self.assertIn(path, routes, f"{path} is documented but not routed")
+
+    def test_machine_facing_routes_are_documented(self) -> None:
+        # Reverse direction of the test above: every machine-facing HTTP route
+        # (the JSON API plus /metrics and the MCP transport) must appear in the
+        # spec, so the frozen contract cannot silently drop an endpoint.
+        routes = router_paths()
+        for path in MACHINE_FACING_PATHS:
+            self.assertIn(path, routes, f"{path} is routed but not machine-facing-listed")
+            self.assertIn(path, SPEC["paths"], f"{path} is routed but not documented")
 
 
 if __name__ == "__main__":

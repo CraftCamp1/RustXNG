@@ -82,9 +82,9 @@ jobs:
         run: python tools/smoke_agent_setup.py --binary target/debug/rustxng
       - name: Build the example
         run: cargo build --locked --example benchmark
-      - name: Lint the Japanese docs
+      - name: Lint the Markdown docs
         if: runner.os == 'Linux'
-        run: npx --yes markdownlint-cli2@0.24.0 "*.md" "docs/*.md" "tools/page-renderer/*.md"
+        run: npx --yes markdownlint-cli2@0.24.0 "*.md" "docs/*.md" "docs/engineering/*.md" "deploy/*.md" "sdk/*/README.md" "fuzz/*.md" "tools/page-renderer/*.md"
 
   javascript-pages:
     strategy:

@@ -261,6 +261,20 @@ jobs:
           read -r -a targets <<< "$TARGETS"
           python3 tools/release_tools.py manifest --tag "$RELEASE_TAG" --sha "$SOURCE_SHA" --targets "${targets[@]}"
           python3 tools/release_tools.py notes --root source --tag "$RELEASE_TAG" > "$RUNNER_TEMP/notes.md"
+      # Supply chain: a CycloneDX SBOM of the release artifacts and an
+      # aggregate SHA256SUMS over everything that ships. Both are uploaded
+      # with the release and covered by the provenance attestation below.
+      - uses: anchore/sbom-action@cbc38865ddc58538a945a03d89c790e960422bf2 # v0.24.4
+        with:
+          path: dist/
+          format: cyclonedx-json
+          output-file: dist/SBOM.cdx.json
+      - name: Generate aggregate SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd dist
+          find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS
+          cat SHA256SUMS
       - id: stage
         if: ${{ !inputs.dry_run }}
         env:
@@ -275,6 +289,9 @@ jobs:
               gh release download "$RELEASE_TAG" --dir "$RUNNER_TEMP/published" 2>/dev/null || true
               if [ -n "$(find "$RUNNER_TEMP/published" -type f -print -quit)" ]; then
                 read -r -a targets <<< "$TARGETS"
+                # The aggregate checksum file covers every shipped asset
+                # (SBOM included); check it, then verify the rest.
+                (cd "$RUNNER_TEMP/published" && sha256sum -c SHA256SUMS && rm -f SHA256SUMS SBOM.cdx.json)
                 python3 tools/release_tools.py verify --tag "$RELEASE_TAG" --dist "$RUNNER_TEMP/published" --sha "$SOURCE_SHA" --targets "${targets[@]}"
                 rm -f dist/release-manifest.json
                 cp "$RUNNER_TEMP/published/"* dist/
@@ -296,10 +313,14 @@ jobs:
           mkdir -p "$RUNNER_TEMP/verify"
           gh release download "$RELEASE_TAG" --dir "$RUNNER_TEMP/verify"
           read -r -a targets <<< "$TARGETS"
+          (cd "$RUNNER_TEMP/verify" && sha256sum -c SHA256SUMS && rm -f SHA256SUMS SBOM.cdx.json)
           python3 tools/release_tools.py verify --tag "$RELEASE_TAG" --dist "$RUNNER_TEMP/verify" --sha "$SOURCE_SHA" --targets "${targets[@]}"
           echo 'published=false' >> "$GITHUB_OUTPUT"
+      # Provenance attestation covers every release artifact (binaries,
+      # per-target checksums, manifest, SBOM and the aggregate SHA256SUMS)
+      # on every release run — a dispatched release on an older ref must be
+      # attested too, so there is no sha equality skip here.
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        if: ${{ !inputs.dry_run && steps.stage.outputs.published != 'true' && needs.plan.outputs.sha == github.sha }}
         with:
           subject-path: dist/*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -379,6 +400,25 @@ jobs:
           ref: ${{ needs.plan.outputs.sha }}
           path: source
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - name: Packaging check before publish
+        working-directory: source
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          # Inspect the packaged file set: sources in, build output and VCS
+          # internals out.
+          cargo package --list > "$RUNNER_TEMP/package-list.txt"
+          if grep -Eq '(^|/)target/|(^|/)\.git(/|$)' "$RUNNER_TEMP/package-list.txt"; then
+            echo 'packaged file list contains build output or VCS files' >&2
+            exit 1
+          fi
+          grep -q '^Cargo\.toml$' "$RUNNER_TEMP/package-list.txt"
+          grep -q '^src/' "$RUNNER_TEMP/package-list.txt"
+          grep -q '^settings\.toml$' "$RUNNER_TEMP/package-list.txt"
+          # Assemble the .crate without re-running the build (CI already ran
+          # the full test suite on this exact commit).
+          cargo package --locked --no-verify
+          test -s "target/package/rustxng-$version.crate"
       - name: Publish the release commit to crates.io
         working-directory: source
         env:

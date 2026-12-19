@@ -227,10 +227,16 @@ allowed_hosts = ["search.example.org"]
 auth_token = "long-random-secret"
 ```
 
-有効にすると HTTP リスナーに `/mcp` が生え、stdio 版と同じツール（`search` /
-`read_page` / `scrape_page`）を Streamable HTTP で提供する。
+有効にすると HTTP リスナーに `/mcp` が生え、stdio 版と同じ 4 つのツール（`search` /
+`read_page` / `scrape_page` / `research`）を Streamable HTTP で提供する。
 `scrape_page` は検索が返した URL を 1 回取得し、構造化 Markdown・メタデータ・
 リンク・fingerprint を返す（HTTP `/scrape` の MCP 版）。
+`research` は質問を 1 回の呼び出しで調査する（HTTP `/research` の MCP 版）。
+`max_queries` 1〜10（既定 4）の検索計画・本文取得を行い、重複を除いた出典を
+良い順に返す。`depth` 2 以上では構造化レコード・追加検索・根拠（evidence）が加わり、
+3 ではサイトマップ由来の関連 URL も返る。`max_sources` は出典数（1〜20）、
+`max_tokens` と `tokenizer` は構造化 JSON のトークン上限（0 はサーバー既定値）で、
+予算切れ時は `stop_reason` 付きの部分レポートが返る。同時実行超過はキューせず拒否される。
 ツール応答の集計上限として `links` は 200 件・`records` は 50 件までで、
 切り詰め時は `truncated` が立つ。
 
