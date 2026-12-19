@@ -399,7 +399,8 @@ pub fn sitemap_locations(xml: &[u8], limit: usize) -> Result<(bool, Vec<SitemapU
                 }
                 depth = depth.saturating_sub(1);
             }
-            Event::Eof => break,
+            Event::Eof if depth == 0 => break,
+            Event::Eof => return Err("the sitemap ends inside an open element".to_string()),
             _ => {}
         }
     }
@@ -505,6 +506,9 @@ pub fn page_links(document: &Html, base: &Url) -> Vec<String> {
 /// link-farm page cannot inflate the allocation far past what the caller
 /// keeps.
 pub fn page_links_limited(document: &Html, base: &Url, limit: usize) -> Vec<String> {
+    if limit == 0 {
+        return Vec::new();
+    }
     let Ok(selector) = Selector::parse("a[href]") else {
         return Vec::new();
     };
@@ -550,6 +554,9 @@ pub fn crawlable_links(document: &Html, base: &Url) -> Vec<String> {
 
 /// [`crawlable_links`], bounded like [`page_links_limited`].
 pub fn crawlable_links_limited(document: &Html, base: &Url, limit: usize) -> Vec<String> {
+    if limit == 0 {
+        return Vec::new();
+    }
     let Ok(selector) = Selector::parse("a[href]") else {
         return Vec::new();
     };

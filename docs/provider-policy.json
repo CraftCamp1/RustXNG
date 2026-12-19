@@ -419,7 +419,7 @@
       ],
       "access_scope": "documented_api_with_rate_limit",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "a5812f8032e12b219a9be9522d7de64f8c22bf44b22c9910d6e3ea38e8d1a559"
+      "source_sha256": "4adf3998511bdef4ad1e823c97461df96f772a3f507d0d2bbe578568444f8b68"
     },
     "crossref": {
       "request_url": "https://api.crossref.org/works",

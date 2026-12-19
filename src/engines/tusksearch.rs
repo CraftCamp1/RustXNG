@@ -192,7 +192,6 @@ fn image_result(item: &serde_json::Value) -> EngineItem {
 }
 
 /// `searx/engines/brave.py:parse_video_result`
-#[allow(dead_code)]
 fn video_result(item: &serde_json::Value) -> EngineItem {
     let mut builder = ResultBuilder::new(json_str(item, "url"), json_str(item, "title"))
         .content(strip_tags(&json_str(item, "description")))

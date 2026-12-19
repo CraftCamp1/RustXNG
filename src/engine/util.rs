@@ -6,9 +6,9 @@ use scraper::{ElementRef, Html, Selector};
 use super::{EngineError, EngineItem};
 use crate::results::{Priority, SearchResult, Template};
 
-/// Parse a document.
+/// Parse a document; one nested too deeply to parse safely reads as empty.
 pub fn parse_html(body: &str) -> Html {
-    Html::parse_document(body)
+    crate::content::parse_html(body).unwrap_or_else(|_| Html::parse_document(""))
 }
 
 /// Compile a CSS selector, mapping a bad selector to an engine error.
@@ -640,7 +640,7 @@ pub fn parse_rss(xml: &str) -> Result<Vec<RssItem>, EngineError> {
 /// by `quick-xml`. Any other name (`&nbsp;`, `&hellip;`, ...) falls back to
 /// `decode_entities`, which decodes the HTML entities it knows and keeps the
 /// rest literal.
-fn resolve_reference(reference: &quick_xml::events::BytesRef<'_>) -> String {
+pub(crate) fn resolve_reference(reference: &quick_xml::events::BytesRef<'_>) -> String {
     if let Ok(Some(character)) = reference.resolve_char_ref() {
         return character.to_string();
     }

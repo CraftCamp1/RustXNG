@@ -735,8 +735,8 @@ pub(crate) async fn scrape_one(
         // Parsing several MiB of markup is CPU work; like the reader's own text
         // extraction it runs off the async workers, which matters when a batch
         // scrapes several pages at once.
-        let derived = tokio::task::spawn_blocking(move || {
-            let document = scraper::Html::parse_document(&body);
+        let derived = crate::content::run_parser(move || {
+            let document = crate::content::parse_html(&body)?;
             // Metadata and links resolve against the URL the page was served
             // from — or the `<base href>` it declares — so a redirect cannot
             // mislabel canonicals or relative hrefs.
@@ -790,9 +790,12 @@ pub(crate) async fn scrape_one(
                     Some(format!("{:016x}", crate::crawl::content_fingerprint(&full)));
             }
             if options.wants(Format::Markdown) || options.wants(Format::Chunks) {
-                let full = crate::content::main_markdown(&document, base.as_ref(), usize::MAX);
-                result.truncated |= full.chars().count() > options.max_chars;
-                let capped = crate::content::truncate_markdown(&full, options.max_chars);
+                let (capped, truncated) = crate::content::main_markdown_limited(
+                    &document,
+                    base.as_ref(),
+                    options.max_chars,
+                );
+                result.truncated |= truncated;
                 if options.wants(Format::Chunks) {
                     result.chunks = Some(options.chunking.split(&capped));
                 }
@@ -829,9 +832,10 @@ pub(crate) async fn scrape_one(
                     }
                 }
             }
-            (result, refresh)
+            Ok((result, refresh))
         })
-        .await;
+        .await
+        .and_then(|derived: Result<_, String>| derived);
         match derived {
             Ok((mut result, refresh)) => {
                 // One meta-refresh hop, counting like an HTTP redirect. A
@@ -851,15 +855,7 @@ pub(crate) async fn scrape_one(
                 result.elapsed_ms = started.elapsed().as_millis() as u64;
                 return result;
             }
-            Err(_join) => {
-                return ScrapeResult::failed(
-                    &final_url,
-                    // A join error can carry the panic payload — do not let
-                    // internal details leak into the client-visible error.
-                    "the page could not be processed".to_string(),
-                    started,
-                );
-            }
+            Err(message) => return ScrapeResult::failed(&final_url, message, started),
         }
     }
 }
