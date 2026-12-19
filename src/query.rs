@@ -323,17 +323,11 @@ impl Query {
                 }
             }
         }
-        // A valid, yet not selectable language code (upstream allows it too).
-        if is_language_code(value) || value == "auto" {
-            let normalised = if value == "auto" {
-                "auto".to_string()
-            } else {
-                normalise_locale(value)
-            };
-            if !self.languages.contains(&normalised) {
-                self.languages.push(normalised);
-                found = true;
-            }
+        if let Some(normalised) = bang_language_code(value)
+            && !self.languages.contains(&normalised)
+        {
+            self.languages.push(normalised);
+            found = true;
         }
         found
     }
@@ -413,7 +407,7 @@ impl Query {
         if let Some(language) = self
             .languages
             .first()
-            .and_then(|value| language_code_value(value))
+            .and_then(|value| bang_language_code(value))
             && !automatic
         {
             return language;
@@ -1330,7 +1324,12 @@ fn normalise_locale(value: &str) -> String {
     }
 }
 
-fn is_language_code(value: &str) -> bool {
+fn bang_language_code(value: &str) -> Option<String> {
+    language_code_value(value)
+        .or_else(|| is_valid_language_code(value).then(|| normalise_locale(value)))
+}
+
+fn is_valid_language_code(value: &str) -> bool {
     let mut parts = value.split('-');
     match (parts.next(), parts.next(), parts.next()) {
         (Some(language), None, None) => {

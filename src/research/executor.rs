@@ -698,7 +698,7 @@ impl<'a> Run<'a> {
         // untrusted twice over. Readers (human or agent) must know which they
         // are looking at before trusting a claim.
         let llm_used = planned_with_llm || report.is_some();
-        let (content_trust, note) = if llm_used {
+        let (content_trust, note) = if report.is_some() {
             (
                 Some(crate::research::CONTENT_TRUST_DERIVED.to_string()),
                 Some(crate::research::UNTRUSTED_CONTENT_NOTE.to_string()),
@@ -880,18 +880,10 @@ async fn read_page(
     let mut refreshed = false;
     loop {
         let conditional = ConditionalHeaders::NONE;
-        let (served, final_url, _) = match boundary {
-            Some(origin) => {
-                reader
-                    .served_resolved_same_origin(&url, origin, &language, &conditional)
-                    .await?
-            }
-            None => {
-                reader
-                    .served_resolved(&url, &language, &conditional)
-                    .await?
-            }
-        };
+        let (served, final_url, _, fetched_at) = reader
+            .served_resolved_with_origin(&url, boundary, &language, &conditional)
+            .await?;
+        let fetched_at = Some(crate::evidence::normalize_timestamp(&fetched_at));
         let (body, x_robots_tag, last_modified) = match served {
             ServedBody::Markup {
                 body,
@@ -908,6 +900,7 @@ async fn read_page(
                     url: Some(final_url),
                     text: crate::fetch::pdf::extract(bytes, max_chars).await?,
                     modified: last_modified,
+                    fetched_at,
                     ..PageRead::default()
                 });
             }
@@ -921,6 +914,7 @@ async fn read_page(
                 final_url,
                 x_robots_tag.as_deref(),
                 last_modified,
+                fetched_at,
                 max_chars,
             )
         })
@@ -948,6 +942,7 @@ fn dissect(
     url: String,
     x_robots_tag: Option<&str>,
     last_modified: Option<String>,
+    fetched_at: Option<String>,
     max_chars: usize,
 ) -> Result<(PageRead, Option<String>), String> {
     let document = crate::content::parse_html(body)?;
@@ -982,7 +977,7 @@ fn dissect(
         canonical: crate::content::canonical_url(&document, base.as_ref()),
         published: crate::content::page_published(&document),
         modified: crate::content::page_modified(&document).or(last_modified),
-        fetched_at: None,
+        fetched_at,
         records,
         links,
         url: Some(url),
@@ -1076,6 +1071,131 @@ mod tests {
             );
             assert!(report.note.is_some());
         }
+    }
+
+    #[tokio::test]
+    async fn planning_without_synthesis_leaves_excerpts_untrusted() {
+        use axum::{
+            Json, Router,
+            http::StatusCode,
+            response::IntoResponse,
+            routing::{get, post},
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let source_url = format!("http://example.test:{}/article", address.port());
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let app = Router::new()
+            .route(
+                "/chat/completions",
+                post(move || {
+                    let call = calls.fetch_add(1, Ordering::Relaxed);
+                    async move {
+                        if call == 0 {
+                            Json(serde_json::json!({
+                                "choices": [{"message": {"content": "[\"Rust ownership guide\"]"}}]
+                            }))
+                            .into_response()
+                        } else {
+                            (
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                Json(serde_json::json!({})),
+                            )
+                                .into_response()
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/search/",
+                get(move || {
+                    let source_url = source_url.clone();
+                    async move {
+                        Json(serde_json::json!([{
+                            "url": source_url,
+                            "title": [{"value": "Rust ownership"}],
+                            "extract": [{"value": "Rust tracks who owns each value."}]
+                        }]))
+                    }
+                }),
+            )
+            .route(
+                "/article",
+                get(|| async { "Rust tracks who owns each value." }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let settings = llm_settings(format!("http://{address}"));
+        let mut searcher = Searcher::new(settings.clone()).unwrap();
+        searcher.page_reader =
+            PageReader::new(&settings.outgoing, &[("example.test".into(), address)]).unwrap();
+
+        let report = execute(
+            &searcher,
+            &options(&settings, "Rust ownership"),
+            CancelToken::never(),
+            EventSink::none(),
+        )
+        .await;
+        server.abort();
+        assert_eq!(report.queries, ["Rust ownership guide"]);
+        assert!(!report.sources.is_empty());
+        assert!(report.llm_used);
+        assert!(report.report.is_none());
+        assert_eq!(
+            report.content_trust.as_deref(),
+            Some(crate::research::CONTENT_TRUST_UNTRUSTED)
+        );
+    }
+
+    #[tokio::test]
+    async fn structured_html_and_pdf_reads_preserve_cached_timestamps() {
+        use crate::fetch::{PageCache, ServedPage, ServedPageBody};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, axum::Router::new()).await.unwrap();
+        });
+        let reader = PageReader::new(
+            &crate::settings::Outgoing::default(),
+            &[("example.test".into(), address)],
+        )
+        .unwrap();
+        let fetched_at = "2025-01-02T03:04:05Z";
+        for (body, media_type) in [
+            (
+                ServedPageBody::Text("<article><p>This is a cached excerpt.</p></article>".into()),
+                "text/html",
+            ),
+            (
+                ServedPageBody::Pdf(include_bytes!("../../tests/fixtures/japanese.pdf").to_vec()),
+                "application/pdf",
+            ),
+        ] {
+            let url = format!("http://example.test:{}/{media_type}", address.port());
+            let key = PageCache::key(&Url::parse(&url).unwrap(), None);
+            reader.page_cache().insert(
+                &key,
+                ServedPage {
+                    body,
+                    etag: None,
+                    last_modified: None,
+                    media_type: media_type.into(),
+                    final_url: url.clone(),
+                    fetched_at: fetched_at.into(),
+                    x_robots_tag: None,
+                    link_header: None,
+                    redirect_hops: 0,
+                },
+            );
+
+            let page = read_page(&reader, &url, None, true, 500).await.unwrap();
+            assert!(!page.text.is_empty());
+            assert_eq!(page.fetched_at.as_deref(), Some(fetched_at), "{media_type}");
+        }
+        server.abort();
     }
 
     #[tokio::test]
@@ -1184,7 +1304,7 @@ mod tests {
                 "<html><head>{head}</head><body><main><p>Text</p>\
                  <a href='/next'>next</a></main></body></html>"
             );
-            dissect(&body, "https://a.test/".into(), None, None, 100)
+            dissect(&body, "https://a.test/".into(), None, None, None, 100)
                 .unwrap()
                 .0
         };

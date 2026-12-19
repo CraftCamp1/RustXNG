@@ -103,6 +103,29 @@ fn deeply_nested_documents_are_rejected_quickly() {
 }
 
 #[tokio::test]
+async fn local_only_searches_never_redirect_an_external_bang() {
+    let (engine_url, requests) = fake_engine().await;
+    let (hybrid, _) = app(settings_for(&engine_url));
+    let (status, _) = send(&hybrid, get("/search?q=!!w+demo")).await;
+    assert_eq!(status, StatusCode::FOUND);
+
+    let mut clean = Settings::load_profile(None, rustxng::settings::Profile::Clean).unwrap();
+    clean.search.local_index_path.clear();
+    clean.search.wikipedia_index_path.clear();
+    let (clean, _) = app(clean);
+    for (router, path) in [
+        (&hybrid, "/search?q=!!w+demo&mode=local_only"),
+        (&clean, "/search?q=!!w+demo"),
+        (&clean, "/search?q=!!w+demo&mode=hybrid"),
+    ] {
+        let response = router.clone().oneshot(get(path)).await.unwrap();
+        assert!(!response.status().is_redirection(), "{path}");
+        assert!(!response.headers().contains_key(header::LOCATION), "{path}");
+    }
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn a_hung_cache_fails_open_without_blaming_the_engine() {
     let (engine_url, requests) = fake_engine().await;
     let mut settings = settings_for(&engine_url);

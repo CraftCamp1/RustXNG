@@ -1175,21 +1175,16 @@ impl PageReader {
         match self
             .fetch_served(url, origin, language, &ConditionalHeaders::NONE)
             .await?
+            .body
         {
-            (
-                PageBody::Text {
-                    content,
-                    url: final_url,
-                    x_robots_tag,
-                    ..
-                },
-                _,
-                _,
-            ) => Ok((content, final_url.to_string(), x_robots_tag)),
-            (PageBody::Pdf { .. }, _, _) => Err("the page is a PDF, not markup".into()),
-            (PageBody::NotModified { .. }, _, _) => {
-                Err("the page answered 304 Not Modified".into())
-            }
+            PageBody::Text {
+                content,
+                url: final_url,
+                x_robots_tag,
+                ..
+            } => Ok((content, final_url.to_string(), x_robots_tag)),
+            PageBody::Pdf { .. } => Err("the page is a PDF, not markup".into()),
+            PageBody::NotModified { .. } => Err("the page answered 304 Not Modified".into()),
         }
     }
 
@@ -1205,6 +1200,7 @@ impl PageReader {
     ) -> Result<(ServedBody, String, u16), String> {
         self.served_resolved_with_origin(url, None, language, conditional)
             .await
+            .map(|(body, url, hops, _)| (body, url, hops))
     }
 
     /// Like [`served_resolved`](Self::served_resolved) but every redirect
@@ -1218,32 +1214,35 @@ impl PageReader {
     ) -> Result<(ServedBody, String, u16), String> {
         self.served_resolved_with_origin(url, Some(origin), language, conditional)
             .await
+            .map(|(body, url, hops, _)| (body, url, hops))
     }
 
-    async fn served_resolved_with_origin(
+    /// Reports when the served body was fetched or last revalidated.
+    pub(crate) async fn served_resolved_with_origin(
         &self,
         url: &str,
         origin: Option<&reqwest::Url>,
         language: &AcceptLanguage,
         conditional: &ConditionalHeaders,
-    ) -> Result<(ServedBody, String, u16), String> {
-        match self
+    ) -> Result<(ServedBody, String, u16, String), String> {
+        let Fetched {
+            body,
+            hops,
+            fetched_at,
+            ..
+        } = self
             .fetch_served(url, origin, language, conditional)
-            .await?
-        {
-            (
-                PageBody::Text {
-                    content,
-                    url: final_url,
-                    x_robots_tag,
-                    last_modified,
-                    etag,
-                    link_header,
-                    ..
-                },
-                _,
-                hops,
-            ) => Ok((
+            .await?;
+        let (served, url) = match body {
+            PageBody::Text {
+                content,
+                url: final_url,
+                x_robots_tag,
+                last_modified,
+                etag,
+                link_header,
+                ..
+            } => (
                 ServedBody::Markup {
                     body: content,
                     x_robots_tag,
@@ -1251,46 +1250,36 @@ impl PageReader {
                     etag,
                     link_header,
                 },
-                final_url.to_string(),
-                hops,
-            )),
-            (
-                PageBody::Pdf {
-                    bytes,
-                    url,
-                    last_modified,
-                    etag,
-                    ..
-                },
-                _,
-                hops,
-            ) => Ok((
+                final_url,
+            ),
+            PageBody::Pdf {
+                bytes,
+                url,
+                last_modified,
+                etag,
+                ..
+            } => (
                 ServedBody::Pdf {
                     bytes,
                     last_modified,
                     etag,
                 },
-                url.to_string(),
-                hops,
-            )),
-            (
-                PageBody::NotModified {
-                    url,
-                    last_modified,
-                    etag,
-                    ..
-                },
-                _,
-                hops,
-            ) => Ok((
+                url,
+            ),
+            PageBody::NotModified {
+                url,
+                last_modified,
+                etag,
+                ..
+            } => (
                 ServedBody::NotModified {
                     last_modified,
                     etag,
                 },
-                url.to_string(),
-                hops,
-            )),
-        }
+                url,
+            ),
+        };
+        Ok((served, url.to_string(), hops, fetched_at))
     }
 
     async fn fetch_served(
@@ -1299,7 +1288,7 @@ impl PageReader {
         origin: Option<&reqwest::Url>,
         language: &AcceptLanguage,
         conditional: &ConditionalHeaders,
-    ) -> Result<(PageBody, String, u16), String> {
+    ) -> Result<Fetched, String> {
         if self.source.is_some() {
             return Err("raw reads require the direct page fetch provider".into());
         }
@@ -1311,7 +1300,7 @@ impl PageReader {
             return Err("only public http(s) pages can be read".into());
         }
         let mut permit = None;
-        let Fetched { mut body, hops, .. } = tokio::time::timeout(
+        let mut fetched = tokio::time::timeout(
             FETCH_TIMEOUT,
             self.fetch_cached(parsed, language, true, origin, conditional, &mut permit),
         )
@@ -1327,7 +1316,7 @@ impl PageReader {
             content,
             html_media_type: Some(media_type),
             ..
-        } = &mut body
+        } = &mut fetched.body
             && !self.renderer_command.is_empty()
         {
             match super::render::render(
@@ -1352,12 +1341,7 @@ impl PageReader {
                 Err(error) => return Err(error),
             }
         }
-        let final_url = match &body {
-            PageBody::Text { url, .. }
-            | PageBody::Pdf { url, .. }
-            | PageBody::NotModified { url, .. } => url.to_string(),
-        };
-        Ok((body, final_url, hops))
+        Ok(fetched)
     }
 
     /// The pause the site's robots.txt asks for between two requests, when

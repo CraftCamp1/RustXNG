@@ -527,7 +527,7 @@
       ],
       "access_scope": "documented_api_with_usage_guidelines",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "f59833fe222e0c78d4f1e71e3ea54e097550b70f4645d88ffb2327358d68a09b"
+      "source_sha256": "cae35692c22594ada13839a0c7c0b562d13e941828f9fc2aa30767c0e00ac02a"
     },
     "open_meteo": {
       "request_url": "https://api.open-meteo.com/v1/forecast",

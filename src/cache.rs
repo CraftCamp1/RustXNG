@@ -331,7 +331,53 @@ pub enum CacheBackend {
 /// Cache facade used by the network layer and the HTTP handlers.
 pub struct Cache {
     backend: CacheBackend,
-    requests: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
+    requests: Mutex<HashMap<String, Weak<RequestLock>>>,
+}
+
+#[derive(Default)]
+pub(crate) struct RequestLock {
+    pub(crate) mutex: tokio::sync::Mutex<()>,
+    cache_wait: Mutex<CacheWait>,
+}
+
+#[derive(Default)]
+struct CacheWait {
+    elapsed: Duration,
+    started: Option<tokio::time::Instant>,
+}
+
+impl RequestLock {
+    fn wait_state(&self) -> std::sync::MutexGuard<'_, CacheWait> {
+        self.cache_wait
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    pub(crate) fn cache_wait(&self) -> Duration {
+        let wait = self.wait_state();
+        wait.elapsed + wait.started.map_or(Duration::ZERO, |start| start.elapsed())
+    }
+
+    /// Tracks cache time while the caller holds this request's mutex.
+    pub(crate) async fn track_cache_wait<T>(
+        &self,
+        operation: impl std::future::Future<Output = T>,
+    ) -> T {
+        struct Wait<'a>(&'a RequestLock);
+
+        impl Drop for Wait<'_> {
+            fn drop(&mut self) {
+                let mut wait = self.0.wait_state();
+                if let Some(start) = wait.started.take() {
+                    wait.elapsed += start.elapsed();
+                }
+            }
+        }
+
+        self.wait_state().started = Some(tokio::time::Instant::now());
+        let _wait = Wait(self);
+        operation.await
+    }
 }
 
 impl Default for Cache {
@@ -363,7 +409,7 @@ impl Cache {
     /// Coordinate cache misses without serializing unrelated requests. Weak
     /// entries do not keep completed requests alive; prune them on the next miss.
     /// Dropping a cancelled fetch also releases its lock for the next caller.
-    pub(crate) fn request_lock(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
+    pub(crate) fn request_lock(&self, key: &str) -> Arc<RequestLock> {
         let mut requests = self
             .requests
             .lock()
@@ -372,7 +418,7 @@ impl Cache {
         if let Some(lock) = requests.get(key).and_then(Weak::upgrade) {
             return lock;
         }
-        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        let lock = Arc::new(RequestLock::default());
         requests.insert(key.to_owned(), Arc::downgrade(&lock));
         lock
     }
@@ -382,21 +428,11 @@ impl Cache {
     }
 
     /// Longest extra wait a caller behind a request lock may owe to the backend.
-    pub(crate) fn max_stall(&self) -> Duration {
+    pub(crate) fn request_cache_allowance(&self) -> Duration {
         match &self.backend {
             CacheBackend::Memory(_) => Duration::ZERO,
-            // Two lookups and one write happen while the lock is held.
+            // Two lookups and one write can run under the request lock.
             CacheBackend::Valkey(_) => CACHE_TIMEOUT * 3,
-        }
-    }
-
-    /// Total time lost so far to backend operations that failed.
-    pub(crate) fn stalled(&self) -> Duration {
-        match &self.backend {
-            CacheBackend::Memory(_) => Duration::ZERO,
-            CacheBackend::Valkey(cache) => {
-                Duration::from_micros(cache.stalled_micros.load(Ordering::Relaxed))
-            }
         }
     }
 
@@ -515,7 +551,6 @@ pub struct ValkeyCache {
     miss: AtomicU64,
     error: AtomicU64,
     breaker: Mutex<Breaker>,
-    stalled_micros: AtomicU64,
 }
 
 impl ValkeyCache {
@@ -528,7 +563,6 @@ impl ValkeyCache {
             miss: AtomicU64::new(0),
             error: AtomicU64::new(0),
             breaker: Mutex::default(),
-            stalled_micros: AtomicU64::new(0),
         }
     }
 
@@ -543,12 +577,11 @@ impl ValkeyCache {
             return Err(CommandError::Skipped);
         }
         // Waiting for the shared connection says nothing about backend health.
-        let Ok(mut pooled) = tokio::time::timeout(CACHE_TIMEOUT, self.connection.lock()).await
-        else {
+        let deadline = tokio::time::Instant::now() + CACHE_TIMEOUT;
+        let Ok(mut pooled) = tokio::time::timeout_at(deadline, self.connection.lock()).await else {
             return Err(CommandError::Skipped);
         };
-        let started = Instant::now();
-        if !self.breaker().admit(started) {
+        if tokio::time::Instant::now() >= deadline || !self.breaker().admit(Instant::now()) {
             return Err(CommandError::Skipped);
         }
         let exchange = async {
@@ -561,13 +594,11 @@ impl ValkeyCache {
             *pooled = Some(connection);
             Ok::<_, String>(response)
         };
-        let outcome = tokio::time::timeout(CACHE_TIMEOUT, exchange)
+        let outcome = tokio::time::timeout_at(deadline, exchange)
             .await
             .unwrap_or_else(|_| Err("cache: timed out".into()));
         self.breaker().record(outcome.is_ok(), Instant::now());
         outcome.map_err(|error| {
-            let lost = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
-            self.stalled_micros.fetch_add(lost, Ordering::Relaxed);
             tracing::debug!(%error, "cache command failed");
             CommandError::Failed
         })
@@ -1180,6 +1211,28 @@ mod valkey_tests {
         }
         assert!(started.elapsed() < CACHE_TIMEOUT);
         assert_eq!(cache.stats().error, u64::from(BREAKER_THRESHOLD));
+    }
+
+    #[tokio::test]
+    async fn connection_queue_and_exchange_share_one_command_deadline() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cache = ValkeyCache::new(
+            &format!("redis://{}", listener.local_addr().unwrap()),
+            Duration::from_secs(60),
+        );
+        let guard = cache.connection.lock().await;
+        let started = Instant::now();
+        let (response, _) = tokio::join!(cache.get("queued"), async {
+            tokio::time::sleep(Duration::from_millis(170)).await;
+            drop(guard);
+        });
+        assert!(response.is_none());
+        assert_eq!(cache.error.load(Ordering::Relaxed), 1);
+        assert!(
+            started.elapsed() < Duration::from_millis(365),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[tokio::test]

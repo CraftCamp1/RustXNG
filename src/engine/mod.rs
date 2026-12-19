@@ -169,6 +169,17 @@ pub enum EngineError {
     Message(String),
     #[error("engine response could not be parsed: {0}")]
     Parse(String),
+    #[error("engine request failed: {message}")]
+    Network { kind: FailureKind, message: String },
+}
+
+impl From<crate::network::NetworkError> for EngineError {
+    fn from(error: crate::network::NetworkError) -> Self {
+        Self::Network {
+            kind: error.failure_kind(),
+            message: error.to_string(),
+        }
+    }
 }
 
 /// The failure categories the framework tracks per engine.
@@ -239,6 +250,7 @@ impl From<&EngineError> for FailureKind {
             EngineError::TooManyRequests => Self::TooManyRequests,
             EngineError::Parse(_) => Self::Parse,
             EngineError::Message(_) => Self::Other,
+            EngineError::Network { kind, .. } => *kind,
         }
     }
 }

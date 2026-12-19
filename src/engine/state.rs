@@ -261,6 +261,12 @@ impl Circuit {
         }
     }
 
+    fn accepts_report(&self, generation: Option<u64>) -> bool {
+        generation.is_none_or(|generation| {
+            self.state == CircuitState::HalfOpen && generation == self.trial_generation
+        })
+    }
+
     fn grant_trial(&mut self, settings: &CircuitSettings, now: Instant) -> Admission {
         self.state = CircuitState::HalfOpen;
         self.trial_generation = self.trial_generation.saturating_add(1);
@@ -615,6 +621,9 @@ impl EngineStates {
         settings: &Search,
         generation: Option<u64>,
     ) {
+        if !state.circuit.accepts_report(generation) {
+            return;
+        }
         observe_circuit(state, false, true, settings, generation);
         state.consecutive_failures = 0;
         state.suspension_streak = 0;
@@ -678,6 +687,9 @@ impl EngineStates {
         settings: &Search,
         generation: Option<u64>,
     ) -> u64 {
+        if !state.circuit.accepts_report(generation) {
+            return 0;
+        }
         observe_circuit(state, true, feeds_circuit(kind), settings, generation);
         state.stats.errors += 1;
         if kind == FailureKind::Timeout {
@@ -1345,6 +1357,47 @@ mod tests {
         // The outcome of the trial that is actually running decides.
         states.record_trial_failure("eng", FailureKind::Timeout, &settings, current);
         assert_eq!(circuit_of(&states, "eng").circuit, CircuitState::Open);
+    }
+
+    #[test]
+    fn replaced_trials_cannot_modify_recovered_engine_state() {
+        let states = EngineStates::new();
+        let settings = circuit_search(circuit(2, 2, 1.0));
+        for _ in 0..2 {
+            states.record_failure("eng", FailureKind::Other, &settings);
+        }
+        expire_open_period(&states, "eng");
+        let trial = || {
+            let CircuitAdmission::Trial(permit) = states.circuit_admission("eng", &settings) else {
+                panic!("expected a trial");
+            };
+            permit
+        };
+        let expire_trial = || {
+            states.with_state("eng", |state| {
+                state.circuit.trial_until = Some(Instant::now() - Duration::from_secs(1));
+            });
+        };
+        let old_failure = trial();
+        expire_trial();
+        let old_success = trial();
+        expire_trial();
+        states.record_trial_success("eng", 1, Duration::from_millis(30), &settings, trial());
+
+        states.record_trial_failure("eng", FailureKind::Timeout, &settings, old_failure);
+        states.with_state("eng", |state| {
+            assert!(state.circuit.outcomes.is_empty());
+            assert_eq!(state.consecutive_failures, 0);
+            assert_eq!(state.stats.latency_ewma, 0.03);
+        });
+        states.record_failure("eng", FailureKind::TooManyRequests, &settings);
+        states.record_trial_success("eng", 1, Duration::from_secs(3), &settings, old_success);
+        assert!(states.suspension("eng").is_some());
+        states.with_state("eng", |state| {
+            assert_eq!(state.suspension_streak, 1);
+            assert_eq!(state.consecutive_failures, 1);
+            assert_eq!(state.stats.latency_ewma, 0.03);
+        });
     }
 
     #[test]

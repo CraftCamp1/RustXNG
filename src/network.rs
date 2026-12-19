@@ -716,30 +716,43 @@ impl Network {
         // The fast path needs no request lock. On a miss, only one caller for
         // this cache and full request identity contacts the origin at a time.
         // Cache time is credited back: a slow cache must not fail an engine.
+        let cache_request = cache.zip(cache_key.as_deref());
+        if let Some((cache, key)) = cache_request
+            && let Some(cached) = off_budget(&mut deadline, cache.get(key)).await
+        {
+            return Ok(cached_response(cached));
+        }
+        let request_lock = cache_request.map(|(cache, key)| cache.request_lock(key));
         let (_request_guard, mut stale) =
-            if let (Some(cache), Some(key)) = (cache, cache_key.as_deref()) {
-                if let Some(cached) = off_budget(&mut deadline, cache.get(key)).await {
-                    return Ok(cached_response(cached));
+            if let (Some((cache, key)), Some(lock)) = (cache_request, &request_lock) {
+                let waiting_since = tokio::time::Instant::now();
+                let cache_wait_before = lock.cache_wait();
+                let allowance = cache.request_cache_allowance();
+                let guard = tokio::time::timeout_at(deadline + allowance, lock.mutex.lock())
+                    .await
+                    .map_err(|_| NetworkError::Timeout)?;
+                deadline += lock
+                    .cache_wait()
+                    .saturating_sub(cache_wait_before)
+                    .min(waiting_since.elapsed())
+                    .min(allowance);
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(NetworkError::Timeout);
                 }
-                let stalled = cache.stalled();
-                let guard = tokio::time::timeout_at(
-                    deadline + cache.max_stall(),
-                    cache.request_lock(key).lock_owned(),
-                )
-                .await
-                .map_err(|_| NetworkError::Timeout)?;
-                deadline += cache
-                    .stalled()
-                    .saturating_sub(stalled)
-                    .min(cache.max_stall());
                 // A previous caller may have populated the cache while we waited.
-                if let Some(cached) = off_budget(&mut deadline, cache.get(key)).await {
+                if let Some(cached) =
+                    off_budget(&mut deadline, lock.track_cache_wait(cache.get(key))).await
+                {
                     debug!(%host, "cache hit");
                     return Ok(cached_response(cached));
                 }
                 // An expired entry is still stored: its validators let the
                 // origin answer 304 instead of resending the whole body.
-                let stale = off_budget(&mut deadline, cache.get_with_stale(key)).await;
+                let stale = off_budget(
+                    &mut deadline,
+                    lock.track_cache_wait(cache.get_with_stale(key)),
+                )
+                .await;
                 (Some(guard), stale)
             } else {
                 (None, None)
@@ -783,14 +796,15 @@ impl Network {
                                 revalidation = None;
                                 continue;
                             }
-                            if let (Some(cache), Some(key)) = (cache, cache_key.as_deref()) {
-                                cache.refresh(key).await;
+                            if let (Some((cache, key)), Some(lock)) = (cache_request, &request_lock)
+                            {
+                                lock.track_cache_wait(cache.refresh(key)).await;
                             }
                             debug!(%host, "304 not modified, reusing cached response");
                             return Ok(cached_response(stale));
                         }
                     }
-                    if let (Some(cache), Some(key)) = (cache, cache_key.as_deref()) {
+                    if let (Some((cache, key)), Some(lock)) = (cache_request, &request_lock) {
                         if response.status == 200 && !response.body.is_empty() {
                             let entry = CachedResponse {
                                 status: response.status,
@@ -800,7 +814,7 @@ impl Network {
                                 etag: validator(&response.headers, "etag"),
                                 last_modified: validator(&response.headers, "last-modified"),
                             };
-                            off_budget(&mut deadline, cache.set(key, entry)).await;
+                            lock.track_cache_wait(cache.set(key, entry)).await;
                         }
                     }
                     // A 429 usually clears within a second. Retrying once keeps
@@ -1142,6 +1156,54 @@ mod tests {
         engine.base_url = Some(url.into());
         settings.engines = vec![engine];
         Network::from_settings(&settings).unwrap()
+    }
+
+    #[tokio::test]
+    async fn unrelated_valkey_failures_do_not_extend_an_origin_deadline() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", origin.local_addr().unwrap());
+        let network = network_for_test_engine(&url);
+        let request = EngineRequest::get(&url);
+        let key = request_cache_key(&request, None).unwrap();
+
+        let redis = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cache = Cache::valkey(
+            &format!("redis://{}", redis.local_addr().unwrap()),
+            Duration::from_secs(60),
+        );
+        let (missed, miss) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (stream, _) = redis.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            for _ in 0..5 {
+                reader.read_until(b'\n', &mut Vec::new()).await.unwrap();
+            }
+            reader.get_mut().write_all(b"$-1\r\n").await.unwrap();
+            missed.send(()).unwrap();
+            std::future::pending::<()>().await;
+        });
+
+        let lock = cache.request_lock(&key);
+        let guard = lock.mutex.lock().await;
+        let (result, ()) = tokio::join!(
+            network.fetch(request, Duration::from_millis(160), Some(&cache), None),
+            async {
+                miss.await.unwrap();
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                assert!(cache.get("unrelated").await.is_none());
+                assert_eq!(cache.stats().error, 1);
+                drop(guard);
+            },
+        );
+        server.abort();
+        assert!(matches!(result, Err(NetworkError::Timeout)));
+        assert_eq!(
+            cache.stats().error,
+            1,
+            "the waiter must not start more cache commands"
+        );
     }
 
     #[test]

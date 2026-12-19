@@ -392,15 +392,13 @@ fn first_numeric_discrepancy<'a>(
 }
 
 /// `1,234.50` -> `1234.5` so equal numbers compare equal across formats.
-/// A leading sign (ASCII `-`, Unicode minus `−` or `+`) is kept, so `-5%`
-/// and `+5%` stay distinct. Textual, because `f64` merges distinct long
-/// numbers and overflows to `inf`.
+/// Textual normalization preserves precision and the sign of negative values.
 fn canonical_number(raw: &str) -> String {
     let (sign, digits) = match raw.chars().next() {
         Some('-') => ("-", &raw[1..]),
         // U+2212, the typographic minus many pages use.
         Some('−') => ("-", &raw['−'.len_utf8()..]),
-        Some('+') => ("+", &raw[1..]),
+        Some('+') => ("", &raw[1..]),
         _ => ("", raw),
     };
     let cleaned = digits.replace(',', "");
@@ -413,7 +411,11 @@ fn canonical_number(raw: &str) -> String {
         "" => integer.to_string(),
         digits => format!("{integer}.{digits}"),
     };
-    format!("{sign}{normalized}")
+    if sign == "-" && normalized != "0" {
+        format!("-{normalized}")
+    } else {
+        normalized
+    }
 }
 
 /// Unit written right after a number (`12 ms`, `25%`, `100円`).

@@ -390,7 +390,8 @@ pub struct McpServer {
 #[tool_router]
 impl McpServer {
     pub fn new(searcher: Arc<Searcher>) -> Result<Self, String> {
-        Self::with_page_overrides(searcher, &[])
+        let pages = Arc::new(searcher.page_reader.clone());
+        Ok(Self::with_page_reader(searcher, pages))
     }
 
     /// Like [`McpServer::new`], with hostnames pinned to addresses for page
@@ -399,6 +400,9 @@ impl McpServer {
         searcher: Arc<Searcher>,
         overrides: &[(String, std::net::SocketAddr)],
     ) -> Result<Self, String> {
+        if overrides.is_empty() {
+            return Self::new(searcher);
+        }
         let pages = crate::fetch::PageReader::from_settings(
             &searcher.settings.outgoing,
             &searcher.settings.fetch,
@@ -1264,6 +1268,32 @@ mod tests {
 
     fn server(settings: crate::settings::Settings) -> McpServer {
         McpServer::new(Arc::new(Searcher::new(settings).unwrap())).unwrap()
+    }
+
+    #[test]
+    fn default_mcp_reader_shares_the_searchers_page_cache() {
+        use crate::fetch::{PageCache, ServedPage, ServedPageBody};
+
+        let server = server(crate::settings::Settings::defaults());
+        let url = "https://example.test/guide";
+        let key = PageCache::key(&url.parse().unwrap(), None);
+        let page = ServedPage {
+            body: ServedPageBody::Text("A cached guide.".into()),
+            etag: None,
+            last_modified: None,
+            media_type: "text/plain".into(),
+            final_url: url.into(),
+            fetched_at: "2025-01-02T03:04:05Z".into(),
+            x_robots_tag: None,
+            link_header: None,
+            redirect_hops: 0,
+        };
+        server
+            .searcher
+            .page_reader
+            .page_cache()
+            .insert(&key, page.clone());
+        assert_eq!(server.pages.page_cache().get(&key), Some(page));
     }
 
     /// `read_page` may only read URLs that `search` returned in the same

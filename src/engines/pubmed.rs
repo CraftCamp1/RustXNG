@@ -128,8 +128,7 @@ async fn fetch(
 ) -> Result<String, EngineError> {
     let response = network
         .fetch(EngineRequest::get(url), timeout, None, proxy)
-        .await
-        .map_err(|error| EngineError::Message(format!("pubmed: request failed: {error}")))?;
+        .await?;
     if !(200..300).contains(&response.status) {
         return Err(EngineError::Message(format!(
             "pubmed: http status {}",
@@ -340,6 +339,46 @@ mod tests {
         <PubmedData><History><PubMedPubDate PubStatus="accepted"><Year>2024</Year><Month>5</Month><Day>1</Day></PubMedPubDate></History></PubmedData>
       </PubmedArticle>
     </PubmedArticleSet>"##;
+
+    #[tokio::test]
+    async fn upstream_blocks_keep_their_failure_kind() {
+        use crate::engine::FailureKind;
+        use axum::{Router, http::StatusCode, routing::get};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let mut settings = Settings::defaults();
+        let mut engine = EngineConfig::new("fixture", "mwmbl", "", &["general"]);
+        engine.base_url = Some(base.clone());
+        settings.engines = vec![engine];
+        settings.outgoing.retries = 0;
+        let network = Network::from_settings(&settings).unwrap();
+        let app = Router::new()
+            .route("/limited", get(|| async { StatusCode::TOO_MANY_REQUESTS }))
+            .route(
+                "/captcha",
+                get(|| async { (StatusCode::FORBIDDEN, "captcha required") }),
+            )
+            .route("/denied", get(|| async { StatusCode::FORBIDDEN }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        for (path, kind) in [
+            ("limited", FailureKind::TooManyRequests),
+            ("captcha", FailureKind::Captcha),
+            ("denied", FailureKind::AccessDenied),
+        ] {
+            let error = fetch(
+                &network,
+                format!("{base}/{path}"),
+                Duration::from_secs(2),
+                None,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(FailureKind::from(&error), kind);
+        }
+        server.abort();
+    }
 
     #[test]
     fn esearch_ids_are_read() {

@@ -192,6 +192,43 @@ fn conflicts_of(docs: &[SourceDocument]) -> Vec<rustxng::evidence::EvidenceConfl
 }
 
 #[test]
+fn equivalent_positive_and_zero_spellings_do_not_conflict() {
+    for (left, right) in [("+5", "5"), ("-0", "0"), ("−0.0", "0")] {
+        let docs = [
+            doc(
+                "s1",
+                "https://alpha.test/report",
+                &format!(
+                    "Revenue for the platform changed {left}% in the quarter.\n\nThe filing covers regional sales."
+                ),
+            ),
+            doc(
+                "s2",
+                "https://beta.test/report",
+                &format!(
+                    "Revenue for the platform changed {right}% in the quarter.\n\nManagement briefed financial analysts."
+                ),
+            ),
+        ];
+        assert!(conflicts_of(&docs).is_empty(), "{left} and {right}");
+    }
+}
+
+#[test]
+fn non_ui_language_bangs_reach_engines() {
+    let registry = rustxng::engine::EngineRegistry::default();
+    for (bang, language) in [("eo", "eo"), ("ast_es", "ast-ES")] {
+        let query = Query::parse(&format!(":{bang} language"), &registry, &[]);
+        assert_eq!(query.query_text(), "language");
+        assert_eq!(query.engine_language(), language);
+    }
+    for bang in ["eo.example", "https://eo", "eo@host", "eo/xy", "eo%0A"] {
+        let query = Query::parse(&format!(":{bang} language"), &registry, &[]);
+        assert!(query.languages.is_empty(), "{bang}");
+    }
+}
+
+#[test]
 fn sign_reversals_are_numeric_conflicts_across_minus_spellings() {
     let docs = vec![
         doc(
