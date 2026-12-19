@@ -219,6 +219,7 @@ components:
       type: object
       required: [ready, engines, local_index, reasons]
       properties:
+        settings_schema_version: { type: integer, minimum: 1, description: Absent on older servers. }
         ready: { type: boolean }
         engines: { type: integer, minimum: 0 }
         local_index: { type: boolean }
@@ -738,6 +739,13 @@ components:
         NEW_ISSUE_URL: { type: string }
         PRIVACYPOLICY_URL: { type: string }
         DONATION_URL: { type: string }
+  responses:
+    McpUnauthorized:
+      description: Missing or wrong Bearer token (when mcp.auth_token is set)
+    McpForbidden:
+      description: Host not in mcp.allowed_hosts, or a rejected Origin (DNS-rebinding protection)
+    McpRateLimited:
+      description: Rate limited (limiter); Retry-After may be attached
   parameters:
     Tokenizer:
       name: tokenizer
@@ -779,14 +787,14 @@ paths:
         - { name: safesearch, in: query, schema: { type: integer, minimum: 0, maximum: 2 } }
         - { name: time_range, in: query, schema: { type: string } }
         - { name: timeout_limit, in: query, schema: { type: number, exclusiveMinimum: 0 }, description: Finite values only. The upper bound is aggregator::MAX_TIMEOUT_LIMIT. }
-        - { name: theme, in: query, schema: { type: string }, description: Theme override for html responses. }
-        - { name: autocomplete, in: query, schema: { type: string }, description: Autocomplete backend override for html responses. }
-        - { name: enabled_engines, in: query, schema: { type: string }, description: Comma-separated engine names to enable for this request. }
+        - { name: theme, in: query, schema: { type: string }, description: 'Theme for this html response: simple, auto, dark or black. Any other value is a 400.' }
+        - { name: autocomplete, in: query, schema: { type: string }, description: 'Suggestion backend for this html response: none, duckduckgo, wikipedia or mwmbl. Any other value is a 400. A local_only instance or request never asks a remote backend.' }
+        - { name: enabled_engines, in: query, schema: { type: string }, description: 'Comma-separated engine names to re-enable for this request; wins over disabled_engines and the cookie. Unknown names are ignored, and local_only still applies.' }
         - { name: strict_engines, in: query, schema: { type: string, enum: ['0', '1', 'true', 'false', 'on', 'off', 'yes', 'no'] }, description: "Turn unknown engine names in `engines=` into a 400 (default is the SearXNG-compatible fallback)." }
         - { name: disabled_engines, in: query, schema: { type: string }, description: Comma-separated engine names to disable for this request. }
         - { name: enabled_plugins, in: query, schema: { type: string }, description: Comma-separated plugin ids to enable for this request. }
         - { name: disabled_plugins, in: query, schema: { type: string }, description: Comma-separated plugin ids to disable for this request. }
-        - { name: image_proxy, in: query, schema: { type: string }, description: "1/true routes result images through /image_proxy (html responses)." }
+        - { name: image_proxy, in: query, schema: { type: string }, description: "1/true/yes/on routes result images through /image_proxy, 0/false/no/off disables it (html responses). Any other value is a 400." }
         - { name: max_results, in: query, schema: { type: integer, minimum: 1, maximum: 200 }, description: "Upper bound on the number of results when given. Without it, all aggregated results are returned." }
         - { name: include_domains, in: query, schema: { type: string } }
         - { name: exclude_domains, in: query, schema: { type: string } }
@@ -1220,17 +1228,46 @@ paths:
         '404':
           description: Metrics are disabled in the settings
   /mcp:
+    get:
+      operationId: getMcp
+      summary: MCP server-to-client event stream
+      description: |
+        Opens the standalone server-sent event stream of a session. The stream stays open
+        until the session ends. Send `Last-Event-ID` to resume a stream.
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: Mcp-Session-Id, in: header, required: true, schema: { type: string } }
+        - { name: Last-Event-ID, in: header, required: false, schema: { type: string } }
+      responses:
+        '200':
+          description: Event stream
+          content:
+            text/event-stream:
+              schema: { type: string, description: One JSON-RPC message per SSE frame }
+        '400':
+          description: Missing Mcp-Session-Id
+        '401': { $ref: '#/components/responses/McpUnauthorized' }
+        '403': { $ref: '#/components/responses/McpForbidden' }
+        '404':
+          description: Unknown or terminated session
+        '406':
+          description: Accept must list text/event-stream
+        '429': { $ref: '#/components/responses/McpRateLimited' }
     post:
       operationId: postMcp
       summary: MCP Streamable HTTP transport
       description: |
         Model Context Protocol over Streamable HTTP (JSON-RPC 2.0). The route is mounted
         only when `mcp.http = true` in the settings. `initialize` answers with an
-        `Mcp-Session-Id` header that every later request must replay. Responses are
-        `application/json` or `text/event-stream` depending on the Accept header;
-        notifications answer 202 with an empty body.
+        `Mcp-Session-Id` header that every later request of that session must replay.
+        Responses are `application/json` or `text/event-stream`; notifications answer 202
+        with an empty body.
+        Methods other than GET, POST and DELETE answer 405 with `Allow: GET, POST, DELETE`.
       security:
         - bearerAuth: []
+      parameters:
+        - { name: Mcp-Session-Id, in: header, required: false, schema: { type: string }, description: Omitted only on initialize. }
       requestBody:
         required: true
         content:
@@ -1241,6 +1278,10 @@ paths:
       responses:
         '200':
           description: JSON-RPC response (JSON or SSE framed)
+          headers:
+            Mcp-Session-Id:
+              schema: { type: string }
+              description: Sent on the initialize response.
           content:
             application/json:
               schema: { type: object }
@@ -1249,16 +1290,28 @@ paths:
         '202':
           description: Notification accepted; no body
         '400':
-          description: Malformed JSON, or a missing/unknown Mcp-Session-Id on a non-initialize request
-        '401':
-          description: Missing or wrong Bearer token (when mcp.auth_token is set)
-        '403':
-          description: Host header not in mcp.allowed_hosts (DNS-rebinding protection)
-        '405':
-          description: 'Only POST is allowed (Allow: POST)'
+          description: Malformed JSON, or a non-initialize request without Mcp-Session-Id
+        '401': { $ref: '#/components/responses/McpUnauthorized' }
+        '403': { $ref: '#/components/responses/McpForbidden' }
+        '404':
+          description: Unknown or terminated session
         '406':
           description: Accept must list both application/json and text/event-stream
         '415':
           description: Content-Type must be application/json
-        '429':
-          description: Rate limited (limiter); Retry-After may be attached
+        '429': { $ref: '#/components/responses/McpRateLimited' }
+    delete:
+      operationId: deleteMcp
+      summary: Terminate an MCP session
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: Mcp-Session-Id, in: header, required: true, schema: { type: string } }
+      responses:
+        '202':
+          description: Session terminated; also answered for an unknown session
+        '400':
+          description: Missing Mcp-Session-Id
+        '401': { $ref: '#/components/responses/McpUnauthorized' }
+        '403': { $ref: '#/components/responses/McpForbidden' }
+        '429': { $ref: '#/components/responses/McpRateLimited' }

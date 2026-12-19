@@ -181,7 +181,6 @@ async fn format_extractor_errors(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    use axum::response::IntoResponse as _;
     // JSON callers get JSON errors: an explicit `format=json`, or a route
     // that only ever answers JSON (`/scrape`'s POST body parses a JSON
     // payload, so its rejections must not fall back to plain text).
@@ -198,6 +197,14 @@ async fn format_extractor_errors(
         return response;
     }
     let status = response.status();
+    // The router answers a wrong method with an empty body and no media type.
+    if status == StatusCode::METHOD_NOT_ALLOWED {
+        let mut rejection = validation_error(status, "method not allowed");
+        if let Some(allow) = response.headers().get(header::ALLOW) {
+            rejection.headers_mut().insert(header::ALLOW, allow.clone());
+        }
+        return rejection;
+    }
     if !matches!(
         status,
         axum::http::StatusCode::BAD_REQUEST
@@ -221,8 +228,11 @@ async fn format_extractor_errors(
         .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string())
         .filter(|text| !text.is_empty())
         .unwrap_or_else(|| format!("request rejected with {status}"));
-    // These rejections are always the caller's malformed input — the same
-    // envelope shape the handler-level errors answer.
+    validation_error(status, &message)
+}
+
+/// The envelope handler-level errors answer, for faults in the request itself.
+fn validation_error(status: StatusCode, message: &str) -> Response {
     (
         status,
         axum::Json(serde_json::json!({

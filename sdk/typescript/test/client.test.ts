@@ -1166,3 +1166,35 @@ test("researchStream rejects an oversized SSE event", async () => {
     },
   );
 });
+
+test("caller abort interrupts a delayed response body", { timeout: 5000 }, async (t) => {
+  // Headers and half a body arrive at once; the rest only after the abort.
+  const delayed = createServer((req, res) => {
+    const status = req.url?.startsWith("/search?q=failing") ? 500 : 200;
+    res.writeHead(status, { "content-type": "application/json" });
+    res.write('{"query":"rust",');
+    const rest = setTimeout(() => res.end('"results":[]}'), 300);
+    res.on("close", () => clearTimeout(rest));
+  });
+  await new Promise<void>((resolve) => delayed.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    delayed.closeAllConnections();
+    delayed.close();
+  });
+  const address = delayed.address();
+  assert.ok(address !== null && typeof address === "object");
+  const client = new RustXNGClient({ baseUrl: `http://127.0.0.1:${address.port}` });
+
+  const calls: Array<[string, (signal: AbortSignal) => Promise<unknown>]> = [
+    ["json", (signal) => client.search("rust", {}, { signal })],
+    ["error body", (signal) => client.search("failing", {}, { signal })],
+    ["text", (signal) => client.healthz({ signal })],
+    ["readyz", (signal) => client.readyz({ signal })],
+  ];
+  for (const [name, call] of calls) {
+    const controller = new AbortController();
+    const pending = call(controller.signal);
+    setTimeout(() => controller.abort(), 100);
+    await assert.rejects(pending, { name: "AbortError" }, name);
+  }
+});

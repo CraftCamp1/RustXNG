@@ -539,6 +539,21 @@ class TestHealthAndReadiness(ClientTestCase):
         self.assertFalse(readiness.ready)
         self.assertEqual(readiness.reasons, ["no engines configured"])
 
+    def test_readiness_schema_fields_are_optional(self) -> None:
+        older = self.client.readyz()
+        self.assertIsNone(older.settings_schema_version)
+        self.assertEqual(older.degraded, [])
+        newer = Readiness.from_dict(
+            {
+                "ready": True,
+                "settings_schema_version": 1,
+                "degraded": ["the local index could not be opened"],
+            }
+        )
+        self.assertEqual(newer.settings_schema_version, 1)
+        self.assertEqual(newer.degraded, ["the local index could not be opened"])
+        self.assertEqual(newer.extra, {})
+
     def test_context_manager(self) -> None:
         with RustXNGClient(base_url=self.base_url) as client:
             self.assertEqual(client.healthz(), "OK")

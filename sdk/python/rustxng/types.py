@@ -390,6 +390,9 @@ class Readiness:
     local_index: bool = False
     reasons: list[str] = field(default_factory=list)
     extra: dict[str, Any] = field(default_factory=dict)
+    # Declared after ``extra`` to keep positional construction compatible.
+    settings_schema_version: int | None = None
+    degraded: list[str] = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:

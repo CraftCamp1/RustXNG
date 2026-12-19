@@ -1269,3 +1269,72 @@ async fn response_bodies_are_capped() {
         other => panic!("expected ClientError::Api, got {other:?}"),
     }
 }
+
+/// Serves one JSON body with the given status and `Content-Type`.
+async fn spawn_typed(status: StatusCode, content_type: Option<&'static str>) -> RustXngClient {
+    let handler = move || async move {
+        let body = json!({
+            "ready": status == StatusCode::OK,
+            "query": "q",
+            "number_of_results": 0,
+            "results": []
+        });
+        let mut response = Response::builder().status(status);
+        if let Some(content_type) = content_type {
+            response = response.header(header::CONTENT_TYPE, content_type);
+        }
+        response.body(Body::from(body.to_string())).unwrap()
+    };
+    let app = Router::new()
+        .route("/readyz", get(handler))
+        .route("/search", get(handler));
+    RustXngClient::new(spawn_app(app).await).unwrap()
+}
+
+#[tokio::test]
+async fn json_answers_require_a_json_media_type() {
+    for content_type in [
+        "application/json",
+        "Application/JSON; charset=utf-8",
+        "application/problem+json",
+    ] {
+        let client = spawn_typed(StatusCode::OK, Some(content_type)).await;
+        client.search(&SearchQuery::default()).await.unwrap();
+        assert!(client.readyz().await.unwrap().ready, "{content_type}");
+    }
+    let rejected = |error: ClientError| {
+        assert!(
+            matches!(&error, ClientError::Decode(cause) if cause.to_string().contains("media type")),
+            "{error:?}"
+        );
+    };
+    for content_type in [Some("text/html"), Some("application/jsonp"), None] {
+        let client = spawn_typed(StatusCode::OK, content_type).await;
+        rejected(client.search(&SearchQuery::default()).await.unwrap_err());
+        rejected(client.readyz().await.unwrap_err());
+        let client = spawn_typed(StatusCode::SERVICE_UNAVAILABLE, content_type).await;
+        rejected(client.readyz().await.unwrap_err());
+    }
+}
+
+#[tokio::test]
+async fn readiness_fields_default_when_an_older_server_omits_them() {
+    let stub = Stub::default();
+    let client = RustXngClient::new(spawn(stub).await).unwrap();
+    let older = client.readyz().await.unwrap();
+    assert_eq!(older.settings_schema_version, None);
+    assert!(older.degraded.is_empty());
+
+    let handler = || async {
+        Json(json!({
+            "ready": true,
+            "settings_schema_version": 1,
+            "degraded": ["the local index could not be opened"]
+        }))
+    };
+    let base = spawn_app(Router::new().route("/readyz", get(handler))).await;
+    let newer = RustXngClient::new(base).unwrap().readyz().await.unwrap();
+    assert_eq!(newer.settings_schema_version, Some(1));
+    assert_eq!(newer.degraded, ["the local index could not be opened"]);
+    assert!(newer.extra.is_empty());
+}

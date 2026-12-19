@@ -1,10 +1,11 @@
 //! Request handlers, ported from the view functions of `searx/webapp.py`.
 
+use askama::Template;
 use axum::Form;
 use axum::body::{Body, Bytes};
 use axum::extract::{FromRequest, Query, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
-use axum::response::{IntoResponse, Redirect, Response};
+use axum::response::{Html, IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
 use super::limiter::{ClientAddr, LimiterVerdict};
@@ -158,7 +159,7 @@ fn search_form(
         categories,
         engines: engine_views(&state.searcher),
         method: preferences.method,
-        autocomplete: autocomplete_for(mode, preferences.autocomplete),
+        autocomplete: autocomplete_for(state, mode, preferences.autocomplete),
         autocomplete_min: state.settings().search.autocomplete_min,
         has_error: error.is_some(),
         error: error.unwrap_or_default(),
@@ -171,12 +172,104 @@ fn search_form(
 use crate::settings::MAX_PAGENO;
 
 /// Suggestions come from external providers, which `local_only` rules out.
-fn autocomplete_for(mode: Option<crate::settings::SearchMode>, preferred: String) -> String {
-    if mode == Some(crate::settings::SearchMode::LocalOnly) {
+fn autocomplete_for(
+    state: &AppState,
+    mode: Option<crate::settings::SearchMode>,
+    preferred: String,
+) -> String {
+    if state.searcher.is_local_only() || mode == Some(crate::settings::SearchMode::LocalOnly) {
         "none".to_string()
     } else {
         preferred
     }
+}
+
+const THEMES: [&str; 4] = ["simple", "auto", "dark", "black"];
+
+/// Per-request choices that the page scripts would otherwise take from cookies.
+#[derive(Debug, Default)]
+struct PageOverrides {
+    theme: Option<&'static str>,
+    autocomplete: Option<&'static str>,
+}
+
+impl PageOverrides {
+    /// Rewrites the rendered page; both values come from fixed lists.
+    fn pin(&self, mut html: String) -> String {
+        if let Some(theme) = self.theme {
+            // Appended to the head so it runs after the cookie script.
+            html = html
+                .replacen(
+                    "<html lang=\"en\">",
+                    &format!("<html lang=\"en\" data-theme=\"{theme}\">"),
+                    1,
+                )
+                .replacen(
+                    "</head>",
+                    &format!(
+                        "<script>document.documentElement.dataset.theme = \"{theme}\";</script>\n</head>"
+                    ),
+                    1,
+                );
+        }
+        if let Some(backend) = self.autocomplete {
+            // `/autocompleter` falls back to the cookie unless the script names a backend.
+            html = html.replacen(
+                "if (localOnly) { url += '&backend=none'; }",
+                &format!("url += localOnly ? '&backend=none' : '&backend={backend}';"),
+                1,
+            );
+        }
+        html
+    }
+}
+
+/// Layers the query overrides of one request onto its cookie preferences.
+fn apply_overrides(
+    preferences: &mut Preferences,
+    params: &SearchParams,
+) -> Result<PageOverrides, String> {
+    // An empty value counts as omitted.
+    fn given(value: &Option<String>) -> Option<&str> {
+        value.as_deref().filter(|value| !value.is_empty())
+    }
+    let mut page = PageOverrides::default();
+    if let Some(theme) = given(&params.theme) {
+        let theme = THEMES
+            .into_iter()
+            .find(|known| *known == theme)
+            .ok_or_else(|| format!("theme must be one of {}", THEMES.join(", ")))?;
+        preferences.theme = theme.to_string();
+        page.theme = Some(theme);
+    }
+    if let Some(backend) = given(&params.autocomplete) {
+        let backend = std::iter::once("none")
+            .chain(crate::autocomplete::BACKENDS.iter().copied())
+            .find(|known| *known == backend)
+            .ok_or_else(|| {
+                format!(
+                    "autocomplete must be none or one of {}",
+                    crate::autocomplete::BACKENDS.join(", ")
+                )
+            })?;
+        preferences.autocomplete = backend.to_string();
+        page.autocomplete = Some(backend);
+    }
+    if let Some(flag) = given(&params.image_proxy) {
+        preferences.image_proxy = super::extract_api::strict_flag("image_proxy", Some(flag))?;
+    }
+    // Unknown engine names match nothing, so they need no rejection.
+    for name in split_param(params.disabled_engines.as_deref()).unwrap_or_default() {
+        if !preferences.disabled_engines.contains(&name) {
+            preferences.disabled_engines.push(name);
+        }
+    }
+    if let Some(enabled) = split_param(params.enabled_engines.as_deref()) {
+        preferences
+            .disabled_engines
+            .retain(|name| !enabled.contains(name));
+    }
+    Ok(page)
 }
 
 /// Run a search and render it in the requested format.
@@ -188,7 +281,7 @@ async fn run_search(
 ) -> Response {
     let searcher = state.searcher.clone();
     let settings = searcher.settings.clone();
-    let preferences = preferences_of(&headers, &state);
+    let mut preferences = preferences_of(&headers, &state);
 
     let requested = params.format.clone().filter(|format| !format.is_empty());
     // Errors follow `Accept` when the request names no format.
@@ -264,6 +357,11 @@ async fn run_search(
         Err(message) => {
             return reject(StatusCode::BAD_REQUEST, &message);
         }
+    };
+
+    let page = match apply_overrides(&mut preferences, &params) {
+        Ok(page) => page,
+        Err(message) => return reject(StatusCode::BAD_REQUEST, &message),
     };
 
     let mut query = SearchQuery::parse(
@@ -444,6 +542,7 @@ async fn run_search(
         _ => results_page(
             &state,
             &preferences,
+            page,
             &response,
             &params,
             &categories,
@@ -455,6 +554,7 @@ async fn run_search(
 fn results_page(
     state: &AppState,
     preferences: &Preferences,
+    mut page: PageOverrides,
     response: &SearchResponse,
     params: &SearchParams,
     categories: &[String],
@@ -563,7 +663,9 @@ fn results_page(
         .collect();
     let suspended_engines = super::suspended_engine_views(state.searcher.as_ref());
 
-    render(ResultsTemplate {
+    let autocomplete = autocomplete_for(state, mode, preferences.autocomplete.clone());
+    page.autocomplete = page.autocomplete.filter(|_| autocomplete != "none");
+    let template = ResultsTemplate {
         instance_name: state.settings().general.instance_name.clone(),
         version: VERSION.to_string(),
         query: response.search_query.clone(),
@@ -592,7 +694,7 @@ fn results_page(
         categories: category_views(&state.searcher, categories),
         engines: engine_views(&state.searcher),
         method: preferences.method.clone(),
-        autocomplete: autocomplete_for(mode, preferences.autocomplete.clone()),
+        autocomplete,
         autocomplete_min: state.settings().search.autocomplete_min,
         time_range: params.time_range.clone().unwrap_or_default(),
         time_ranges: super::time_range_options(),
@@ -600,7 +702,12 @@ fn results_page(
         timings,
         has_engine_data: !engine_data.is_empty(),
         engine_data,
-    })
+    };
+    match template.render() {
+        Ok(body) => Html(page.pin(body)).into_response(),
+        // `render` owns the error response.
+        Err(_) => render(template),
+    }
 }
 
 /// Whole-request budget of `/autocompleter`.
@@ -657,8 +764,8 @@ pub async fn autocompleter(
     if !parsed.autocomplete_list.is_empty() {
         return axum::Json(parsed.autocomplete_list).into_response();
     }
-    // Never contact external autocomplete providers when the server enforces local-only mode.
-    if state.settings().search.default_mode() == crate::settings::SearchMode::LocalOnly {
+    // A local-only instance, by setting or for lack of engines, stays off the network.
+    if state.searcher.is_local_only() {
         return axum::Json(Vec::<String>::new()).into_response();
     }
     let backend = params
@@ -830,7 +937,7 @@ pub async fn preferences_get(State(state): State<AppState>, headers: HeaderMap) 
         &preferences.locale,
     );
     let themes = super::select_options(
-        ["simple", "auto", "dark", "black"]
+        THEMES
             .iter()
             .map(|theme| (theme.to_string(), theme.to_string()))
             .collect(),
@@ -1640,6 +1747,34 @@ mod tests {
         );
         assert_eq!(split_param(Some("")), None);
         assert_eq!(split_param(None), None);
+    }
+
+    #[test]
+    fn the_image_proxy_override_beats_the_preference() {
+        let state = AppState::new(Searcher::new(Settings::defaults()).expect("searcher"));
+        let mut response =
+            SearchResponse::new(&SearchQuery::parse("rust", &state.searcher.registry, &[]));
+        let mut result = crate::results::SearchResult::new("https://example.com/", "Example");
+        result.img_src = Some("https://images.example/a.png".into());
+        response.results.push(result);
+
+        for (flag, proxied) in [("1", true), ("0", false)] {
+            let params = SearchParams {
+                image_proxy: Some(flag.into()),
+                ..Default::default()
+            };
+            let mut preferences = Preferences::from_settings(state.settings());
+            preferences.image_proxy = !proxied;
+            let page = apply_overrides(&mut preferences, &params).unwrap();
+            let html = results_page(&state, &preferences, page, &response, &params, &[], &[]);
+            let body = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(axum::body::to_bytes(html.into_body(), usize::MAX))
+                .unwrap();
+            let body = String::from_utf8_lossy(&body);
+            assert_eq!(body.contains("/image_proxy?url="), proxied, "{flag}");
+        }
     }
 
     /// Fixed inputs for the exposition tests: no wall clock and one engine

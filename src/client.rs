@@ -58,6 +58,24 @@ fn flag(value: bool) -> &'static str {
     if value { "1" } else { "0" }
 }
 
+/// Whether a `Content-Type` value names JSON, ignoring case and parameters.
+fn is_json_media_type(content_type: &str) -> bool {
+    let essence = content_type.split(';').next().unwrap_or_default();
+    let essence = essence.trim().to_ascii_lowercase();
+    essence
+        .strip_prefix("application/")
+        .is_some_and(|subtype| subtype == "json" || subtype.ends_with("+json"))
+}
+
+/// The response's `Content-Type`, empty when absent or unreadable.
+fn content_type(response: &reqwest::Response) -> &str {
+    response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+}
+
 /// Async client for one RustXNG base URL, optionally behind a path prefix.
 #[derive(Debug, Clone)]
 pub struct RustXngClient {
@@ -264,6 +282,21 @@ impl RustXngClient {
         Ok(body)
     }
 
+    /// Reads and parses a body that must declare a JSON media type.
+    async fn read_json<T: serde::de::DeserializeOwned>(
+        &self,
+        response: reqwest::Response,
+    ) -> Result<T, ClientError> {
+        let content_type = content_type(&response);
+        if !is_json_media_type(content_type) {
+            // Reuses `Decode`: a new variant would break exhaustive matches.
+            return Err(ClientError::Decode(serde::de::Error::custom(format!(
+                "unexpected response media type {content_type:?}"
+            ))));
+        }
+        Ok(serde_json::from_slice(&self.read_body(response).await?)?)
+    }
+
     /// Decodes a success body as JSON.
     async fn decode<T: serde::de::DeserializeOwned>(
         &self,
@@ -272,7 +305,7 @@ impl RustXngClient {
         if !response.status().is_success() {
             return Err(Self::api_error(response).await);
         }
-        Ok(serde_json::from_slice(&self.read_body(response).await?)?)
+        self.read_json(response).await
     }
 
     /// `GET /healthz`: whether the process answers "OK".
@@ -291,7 +324,7 @@ impl RustXngClient {
         let response = self.request(Method::GET, "readyz").send().await?;
         let status = response.status();
         if status.is_success() || status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
-            return Ok(serde_json::from_slice(&self.read_body(response).await?)?);
+            return self.read_json(response).await;
         }
         Err(Self::api_error(response).await)
     }
@@ -388,14 +421,9 @@ impl RustXngClient {
         mut on_event: impl FnMut(ResearchStreamEvent),
     ) -> Result<(), ClientError> {
         let mut response = self.research_send(query, true).await?;
-        let content_type = response
-            .headers()
-            .get(CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
+        let content_type = content_type(&response).to_ascii_lowercase();
         match content_type.split(';').next().unwrap_or_default().trim() {
-            "application/json" => {
+            essence if is_json_media_type(essence) => {
                 let body = self.read_body(response).await?;
                 let _: serde_json::Value = serde_json::from_slice(&body)?;
                 on_event(ResearchStreamEvent {
@@ -603,6 +631,12 @@ pub struct ReadyStatus {
     pub local_index: bool,
     #[serde(default)]
     pub reasons: Vec<String>,
+    /// `None` when the server predates the field.
+    #[serde(default)]
+    pub settings_schema_version: Option<u32>,
+    /// Configured sources that are broken; empty when the server omits it.
+    #[serde(default)]
+    pub degraded: Vec<String>,
     /// Fields a newer server adds.
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,

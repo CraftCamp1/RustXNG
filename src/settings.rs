@@ -1696,6 +1696,13 @@ impl Settings {
                 )));
             }
         }
+        // `Semaphore::new` panics above this.
+        let max_permits = tokio::sync::Semaphore::MAX_PERMITS;
+        if self.research.max_concurrency > max_permits {
+            return Err(SettingsError::Validation(format!(
+                "research.max_concurrency must be at most {max_permits}"
+            )));
+        }
         if !(1..=MAX_RESEARCH_DEADLINE).contains(&self.research.deadline) {
             return Err(SettingsError::Validation(format!(
                 "research.deadline must be between 1 and {MAX_RESEARCH_DEADLINE} seconds"
@@ -2992,6 +2999,18 @@ engines:
         assert!(settings.validate().is_err());
         settings.research.max_queries = 5;
         settings.validate().expect("the defaults are valid");
+    }
+
+    #[test]
+    fn research_concurrency_is_bounded_by_the_semaphore() {
+        let mut settings = Settings::defaults();
+        settings.research.max_concurrency = tokio::sync::Semaphore::MAX_PERMITS;
+        settings.validate().expect("the semaphore limit is valid");
+        for value in [tokio::sync::Semaphore::MAX_PERMITS + 1, usize::MAX] {
+            settings.research.max_concurrency = value;
+            let error = settings.validate().unwrap_err().to_string();
+            assert!(error.contains("research.max_concurrency"), "{error}");
+        }
     }
 
     #[test]

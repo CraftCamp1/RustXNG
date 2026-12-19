@@ -252,6 +252,10 @@ export interface Readiness {
   engines: number;
   local_index: boolean;
   reasons: string[];
+  /** Absent on older servers. */
+  settings_schema_version?: number;
+  /** Configured sources that are broken; omitted when there are none. */
+  degraded?: string[];
   [key: string]: unknown;
 }
 

@@ -178,6 +178,27 @@ class OpenApiContractTests(unittest.TestCase):
             fields = set(re.findall(r"^    pub ([a-z_]+):", struct.group(1), re.M))
             self.assertEqual(set(SPEC["components"]["schemas"][name]["properties"]), fields, name)
 
+    def test_readiness_schema_matches_the_serialized_struct(self) -> None:
+        fields = struct_fields("Readiness", "diagnostics.rs")
+        schema = SCHEMAS["Readiness"]
+        self.assertEqual(set(schema["properties"]), set(fields))
+        for field in schema["required"]:
+            self.assertNotIn("skip_serializing_if", fields[field], field)
+        self.assertNotIn("settings_schema_version", schema["required"])
+
+    def test_mcp_documents_every_transport_method(self) -> None:
+        operations = SPEC["paths"]["/mcp"]
+        self.assertEqual(set(operations), {"get", "post", "delete"})
+        for method, operation in operations.items():
+            headers = {
+                parameter["name"]: parameter["required"]
+                for parameter in operation["parameters"]
+                if parameter["in"] == "header"
+            }
+            self.assertEqual(headers["Mcp-Session-Id"], method != "post", method)
+        self.assertIn("202", operations["delete"]["responses"])
+        self.assertIn("text/event-stream", operations["get"]["responses"]["200"]["content"])
+
     def test_every_operation_has_a_unique_id(self) -> None:
         ids = [
             operation.get("operationId")
