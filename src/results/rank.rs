@@ -115,6 +115,49 @@ pub fn relevance_score(result: &SearchResult, terms: &[String]) -> f64 {
     relevance(&result.url, &result.title, &result.content, terms)
 }
 
+/// Drop MDN-only results whose URL, title, and snippet match no content terms
+/// (or no ASCII terms in a mixed-script query).
+pub(super) fn is_unmatched_mdn_result(result: &SearchResult, terms: &[String]) -> bool {
+    if result.engines.len() != 1 || !result.engines[0].eq_ignore_ascii_case("mdn") {
+        return false;
+    }
+    let content_terms: Vec<&str> = terms
+        .iter()
+        .map(String::as_str)
+        .filter(|term| *term != "mdn")
+        .collect();
+    if content_terms.is_empty() {
+        return false;
+    }
+    let decoded_url = percent_encoding::percent_decode_str(&result.url)
+        .decode_utf8_lossy()
+        .to_lowercase();
+    let heading = format!("{decoded_url} {}", result.title.to_lowercase());
+    let body: String = result
+        .content
+        .chars()
+        .take(600)
+        .collect::<String>()
+        .to_lowercase();
+    let matches_any = content_terms
+        .iter()
+        .any(|term| heading.contains(term) || body.contains(term));
+    if !matches_any {
+        return true;
+    }
+    let ascii_terms: Vec<&str> = content_terms
+        .iter()
+        .copied()
+        .filter(|term| term.is_ascii())
+        .collect();
+    let has_non_ascii = content_terms.len() > ascii_terms.len();
+    has_non_ascii
+        && !ascii_terms.is_empty()
+        && ascii_terms
+            .iter()
+            .all(|term| !heading.contains(term) && !body.contains(term))
+}
+
 /// Prepared once per result set. Explicit years do not imply a preference
 /// for pages published near today's date.
 #[derive(Default)]
@@ -1715,5 +1758,68 @@ mod tests {
         );
         assert!(boilerplate < 0.2, "got {boilerplate}");
         assert!(targeted > 0.8, "got {targeted}");
+    }
+
+    #[test]
+    fn unmatched_mdn_filter_drops_noise_and_keeps_relevant_hits() {
+        let make = |engines: &[&str], url: &str, title: &str, content: &str| SearchResult {
+            url: url.to_string(),
+            title: title.to_string(),
+            content: content.to_string(),
+            engines: engines.iter().map(|s| (*s).to_string()).collect(),
+            ..SearchResult::default()
+        };
+        let cf_terms = query_terms("Cloudflare Workers 料金 プラン");
+        let mdn_noise = make(
+            &["mdn"],
+            "https://developer.mozilla.org/ja/docs/Web/CSS/Layout_cookbook",
+            "CSS レイアウト料理帳",
+            "プランと料金の例",
+        );
+        assert!(is_unmatched_mdn_result(&mdn_noise, &cf_terms));
+
+        let mdn_zero = make(
+            &["mdn"],
+            "https://developer.mozilla.org/ja/docs/Learn/Express",
+            "Express チュートリアル",
+            "本番環境への展開",
+        );
+        assert!(is_unmatched_mdn_result(&mdn_zero, &cf_terms));
+
+        // Multi-engine consensus and non-MDN results are never dropped.
+        let consensus = make(
+            &["mdn", "mwmbl"],
+            "https://developer.mozilla.org/ja/docs/Web/CSS/Layout_cookbook",
+            "CSS レイアウト料理帳",
+            "プランと料金の例",
+        );
+        assert!(!is_unmatched_mdn_result(&consensus, &cf_terms));
+        let other = make(
+            &["wikipedia"],
+            "https://ja.wikipedia.org/wiki/Docker",
+            "Docker",
+            "コンテナ技術",
+        );
+        assert!(!is_unmatched_mdn_result(&other, &cf_terms));
+
+        // Matching ASCII terms and site-selector-only queries stay intact.
+        let fetch_terms = query_terms("fetch API 使い方");
+        let mdn_hit = make(
+            &["mdn"],
+            "https://developer.mozilla.org/ja/docs/Web/API/Fetch_API",
+            "Fetch API",
+            "リソースを取得する API",
+        );
+        assert!(!is_unmatched_mdn_result(&mdn_hit, &fetch_terms));
+
+        let selector_only = query_terms("mdn 配列");
+        let mdn_array = make(
+            &["mdn"],
+            "https://developer.mozilla.org/ja/docs/Web/JavaScript/Reference/Global_Objects/Array",
+            "Array",
+            "配列オブジェクト",
+        );
+        assert!(!is_unmatched_mdn_result(&mdn_array, &selector_only));
+        assert!(!is_unmatched_mdn_result(&mdn_noise, &[]));
     }
 }
