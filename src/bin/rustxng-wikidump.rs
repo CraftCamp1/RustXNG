@@ -15,9 +15,9 @@
 //! again: finished parts are listed in `<index>/parts-done.txt` and skipped.
 
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
@@ -83,19 +83,103 @@ fn user_agent() -> String {
     rustxng::network::identified_user_agent("")
 }
 
+const LISTING_MAX_BYTES: u64 = 8 * 1024 * 1024;
+const STDERR_MAX_BYTES: u64 = 8 * 1024;
+
+fn curl_command(url: &str, max_seconds: &str) -> Command {
+    let mut curl = Command::new("curl");
+    curl.args([
+        "-q",
+        "-sS",
+        "--fail",
+        "--connect-timeout",
+        "10",
+        "--max-time",
+        max_seconds,
+        "--speed-limit",
+        "1",
+        "--speed-time",
+        "30",
+        "-A",
+        &user_agent(),
+        "--",
+        url,
+    ]);
+    curl
+}
+
+struct DumpChild {
+    child: Child,
+    stderr: Option<std::thread::JoinHandle<io::Result<Vec<u8>>>>,
+}
+
+impl DumpChild {
+    fn spawn(command: &mut Command) -> io::Result<Self> {
+        let mut process = Self {
+            child: command
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()?,
+            stderr: None,
+        };
+        let stderr = process.child.stderr.take().expect("piped stderr");
+        process.stderr = Some(std::thread::Builder::new().spawn(move || {
+            let mut stderr = stderr.take(STDERR_MAX_BYTES);
+            let mut diagnostic = Vec::new();
+            stderr.read_to_end(&mut diagnostic)?;
+            io::copy(&mut stderr.into_inner(), &mut io::sink())?;
+            Ok(diagnostic)
+        })?);
+        Ok(process)
+    }
+
+    fn wait(&mut self) -> io::Result<(ExitStatus, String)> {
+        let status = self.child.wait()?;
+        let diagnostic = self
+            .stderr
+            .take()
+            .expect("stderr worker")
+            .join()
+            .map_err(|_| io::Error::other("stderr worker panicked"))??;
+        Ok((
+            status,
+            String::from_utf8_lossy(&diagnostic).trim().to_owned(),
+        ))
+    }
+}
+
+impl Drop for DumpChild {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if let Some(stderr) = self.stderr.take() {
+            let _ = stderr.join();
+        }
+    }
+}
+
 /// The multistream part files listed on a dump page, in listing order.
 fn list_parts(base_url: &str) -> Result<Vec<String>, String> {
-    let output = Command::new("curl")
-        .args(["-sS", "--fail", "-A", &user_agent(), base_url])
-        .output()
+    let mut curl = DumpChild::spawn(&mut curl_command(base_url, "60"))
         .map_err(|error| format!("curl: {error}"))?;
-    if !output.status.success() {
+    let stdout = curl.child.stdout.take().ok_or("curl produced no output")?;
+    let mut listing = Vec::new();
+    stdout
+        .take(LISTING_MAX_BYTES + 1)
+        .read_to_end(&mut listing)
+        .map_err(|error| format!("listing {base_url}: {error}"))?;
+    if listing.len() as u64 > LISTING_MAX_BYTES {
         return Err(format!(
-            "listing {base_url} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
+            "listing {base_url} exceeds the download size limit"
         ));
     }
-    let page = String::from_utf8_lossy(&output.stdout);
+    let (status, diagnostic) = curl.wait().map_err(|error| format!("curl: {error}"))?;
+    if !status.success() {
+        return Err(format!(
+            "listing {base_url} failed ({status}): {diagnostic}"
+        ));
+    }
+    let page = String::from_utf8_lossy(&listing);
     let mut parts = Vec::new();
     let mut rest: &str = &page;
     while let Some(at) = rest.find("href=\"") {
@@ -337,21 +421,12 @@ fn index_part(
     indexed: &AtomicU64,
 ) -> Result<u64, String> {
     let url = format!("{}{}", options.base_url, name);
-    let mut curl = Command::new("curl")
-        .args(["-sS", "--fail", "--retry", "3", "-A", &user_agent(), &url])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+    let mut curl = DumpChild::spawn(&mut curl_command(&url, "7200"))
         .map_err(|error| format!("curl: {error}"))?;
-    let curl_out = curl.stdout.take().ok_or("curl produced no output")?;
-    let mut bzip = Command::new("bzip2")
-        .arg("-dc")
-        .stdin(Stdio::from(curl_out))
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+    let curl_out = curl.child.stdout.take().ok_or("curl produced no output")?;
+    let mut bzip = DumpChild::spawn(Command::new("bzip2").arg("-dc").stdin(curl_out))
         .map_err(|error| format!("bzip2: {error}"))?;
-    let unpacked = bzip.stdout.take().ok_or("bzip2 produced no output")?;
+    let unpacked = bzip.child.stdout.take().ok_or("bzip2 produced no output")?;
     let mut scanner = Scanner {
         wiki: options.wiki.clone(),
         max_chars: options.max_chars,
@@ -361,27 +436,23 @@ fn index_part(
     let mut articles = Vec::new();
     let mut batch_bytes = 0usize;
     let mut count = 0_u64;
-    let scanned = scanner.run(BufReader::with_capacity(1 << 20, unpacked), |article| {
-        batch_bytes = batch_bytes.saturating_add(article_footprint(&article));
-        articles.push(article);
-        if batch_is_full(articles.len(), batch_bytes) {
-            batch_bytes = 0;
-            count += flush_articles(index, &options.wiki, &mut articles, indexed)
-                .map_err(std::io::Error::other)?;
-        }
-        Ok(())
-    });
-    if scanned.is_err() {
-        // Stop both ends of the pipe; otherwise a full pipe can keep them alive.
-        let _ = bzip.kill();
-        let _ = curl.kill();
-    }
-    let bzip_status = bzip.wait().map_err(|error| error.to_string())?;
-    let curl_status = curl.wait().map_err(|error| error.to_string())?;
-    scanned.map_err(|error| format!("{name}: read: {error}"))?;
+    scanner
+        .run(BufReader::with_capacity(1 << 20, unpacked), |article| {
+            batch_bytes = batch_bytes.saturating_add(article_footprint(&article));
+            articles.push(article);
+            if batch_is_full(articles.len(), batch_bytes) {
+                batch_bytes = 0;
+                count += flush_articles(index, &options.wiki, &mut articles, indexed)
+                    .map_err(std::io::Error::other)?;
+            }
+            Ok(())
+        })
+        .map_err(|error| format!("{name}: read: {error}"))?;
+    let (bzip_status, bzip_error) = bzip.wait().map_err(|error| format!("bzip2: {error}"))?;
+    let (curl_status, curl_error) = curl.wait().map_err(|error| format!("curl: {error}"))?;
     if !curl_status.success() || !bzip_status.success() {
         return Err(format!(
-            "{name}: download or unpack failed (curl {curl_status}, bzip2 {bzip_status})"
+            "{name}: download or unpack failed (curl {curl_status}: {curl_error}; bzip2 {bzip_status}: {bzip_error})"
         ));
     }
     if scanner.seen_pages == 0 {
@@ -578,6 +649,42 @@ mod tests {
     use super::*;
 
     const DUMP: &str = "<mediawiki>\n  <page>\n    <title>Ada Lovelace</title>\n    <ns>0</ns>\n    <id>1</id>\n    <revision>\n      <text bytes=\"2000\" xml:space=\"preserve\">'''Ada Lovelace''' was an English mathematician and writer, chiefly known for her work on the Analytical Engine.&lt;ref&gt;x&lt;/ref&gt;\n== Life ==\nShe was born in London in 1815 and worked with Charles Babbage on early computing machines.</text>\n    </revision>\n  </page>\n  <page>\n    <title>Ada (redirect)</title>\n    <ns>0</ns>\n    <redirect title=\"Ada Lovelace\" />\n    <revision>\n      <text bytes=\"2000\" xml:space=\"preserve\">#REDIRECT [[Ada Lovelace]]</text>\n    </revision>\n  </page>\n  <page>\n    <title>Talk:Ada Lovelace</title>\n    <ns>1</ns>\n    <revision>\n      <text bytes=\"2000\" xml:space=\"preserve\">A discussion page with enough words to be long enough for the filter, definitely.</text>\n    </revision>\n  </page>\n  <page>\n    <title>Stub</title>\n    <ns>0</ns>\n    <revision>\n      <text bytes=\"300\" xml:space=\"preserve\">Tiny.</text>\n    </revision>\n  </page>\n</mediawiki>\n";
+
+    #[test]
+    fn curl_sets_connect_stall_and_overall_deadlines() {
+        for seconds in ["60", "7200"] {
+            let command = curl_command("https://example.test", seconds);
+            let args: Vec<_> = command.get_args().collect();
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair == ["--connect-timeout", "10"])
+            );
+            assert!(args.windows(2).any(|pair| pair == ["--max-time", seconds]));
+            assert!(args.windows(2).any(|pair| pair == ["--speed-limit", "1"]));
+            assert!(args.windows(2).any(|pair| pair == ["--speed-time", "30"]));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn child_stderr_is_drained_with_bounded_diagnostics() {
+        let mut child =
+            DumpChild::spawn(Command::new("sh").args(["-c", "exec head -c 262144 /dev/zero >&2"]))
+                .unwrap();
+        let (status, diagnostic) = child.wait().unwrap();
+        assert!(status.success());
+        assert_eq!(diagnostic.len(), STDERR_MAX_BYTES as usize);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dropping_a_running_child_kills_and_reaps_it() {
+        let child = DumpChild::spawn(Command::new("sleep").arg("60")).unwrap();
+        let proc_entry = format!("/proc/{}", child.child.id());
+        assert!(Path::new(&proc_entry).exists());
+        drop(child);
+        assert!(!Path::new(&proc_entry).exists());
+    }
 
     #[test]
     fn only_real_articles_are_indexed() {

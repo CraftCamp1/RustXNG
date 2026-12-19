@@ -207,3 +207,61 @@ fn restore_and_migration_respect_the_schedule_lock() {
         assert_eq!(schedule_lock_path(&alias).unwrap(), lock_path);
     }
 }
+
+pub fn assert_origin_and_path_pruning(
+    prune: impl Fn(&LocalIndex, &std::path::Path, &str, &[&str]),
+) {
+    for (scope, deferred, removed, retained) in [
+        (
+            "https://example.com",
+            &[][..],
+            &["https://example.com", "https://example.com/root"][..],
+            &[
+                "https://example.com.au/page",
+                "https://www.example.com/page",
+                "http://example.com/page",
+                "https://example.com:444/page",
+            ][..],
+        ),
+        (
+            "https://EXAMPLE.com:443/obsolete/../docs/",
+            &[
+                "https://example.com/docs/draft",
+                "https://example.com.au/docs/a",
+                "https://example.com/docs/a-old",
+            ][..],
+            &[
+                "https://example.com/docs",
+                "https://example.com/docs/a?q=1",
+                "https://example.com/docs/draft-old",
+            ][..],
+            &[
+                "https://example.com/docs-old",
+                "https://example.com/docs%2Fa",
+                "https://example.com/docs/draft",
+                "https://example.com/docs/draft/child",
+            ][..],
+        ),
+        (
+            "https://example.com//",
+            &[][..],
+            &["https://example.com//", "https://example.com//nested"][..],
+            &["https://example.com/", "https://example.com/nested"][..],
+        ),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let index = LocalIndex::open_for_write(dir.path()).unwrap();
+        for url in removed.iter().chain(retained) {
+            index.add(&page(url, url, "scope regression text")).unwrap();
+        }
+        index.commit().unwrap();
+
+        prune(&index, dir.path(), scope, deferred);
+
+        let urls = index.urls().unwrap();
+        assert_eq!(urls.len(), retained.len(), "{scope}: {urls:?}");
+        for url in retained {
+            assert!(urls.iter().any(|candidate| candidate == url), "{url}");
+        }
+    }
+}

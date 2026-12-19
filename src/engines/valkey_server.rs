@@ -5,9 +5,11 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
-use std::sync::Arc;
+use std::net::{IpAddr, SocketAddr, TcpStream};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
+
+use tokio::sync::Semaphore;
 
 use crate::cache::{
     MAX_LINE_LENGTH, MAX_REPLY_DEPTH, MAX_REPLY_TOTAL, charge_resp_budget, encode_resp_command,
@@ -19,6 +21,8 @@ use crate::engine::{
 use crate::query::Query;
 use crate::results::Template;
 use crate::settings::EngineConfig;
+
+use super::postgresql::async_db_runtime;
 
 // engine-id: valkey_server
 
@@ -42,6 +46,7 @@ const DEFAULTS: EngineDefaults = EngineDefaults {
 /// A Valkey / Redis key value store.
 pub struct ValkeyServer {
     meta: EngineMeta,
+    permits: Semaphore,
     host: String,
     port: u16,
     password: String,
@@ -62,6 +67,7 @@ impl ValkeyServer {
         let exact_match_only = meta.opt_bool("exact_match_only").unwrap_or(true);
         Ok(Arc::new(Self {
             meta,
+            permits: Semaphore::new(4),
             host,
             port,
             password,
@@ -71,15 +77,13 @@ impl ValkeyServer {
     }
 
     fn connect(&self) -> Result<Connection, EngineError> {
-        let timeout = self.meta.timeout.max(Duration::from_millis(100));
-        let stream = TcpStream::connect((self.host.as_str(), self.port)).map_err(|error| {
+        let deadline = Instant::now() + self.meta.timeout.max(Duration::from_millis(100));
+        let stream = self.connect_before(deadline).map_err(|error| {
             EngineError::Message(format!(
                 "valkey: cannot connect to {}:{}: {error}",
                 self.host, self.port
             ))
         })?;
-        stream.set_read_timeout(Some(timeout)).ok();
-        stream.set_write_timeout(Some(timeout)).ok();
         let mut connection = Connection {
             reader: BufReader::new(
                 stream
@@ -87,7 +91,7 @@ impl ValkeyServer {
                     .map_err(|error| EngineError::Message(format!("valkey: {error}")))?,
             ),
             writer: stream,
-            deadline: Instant::now() + timeout,
+            deadline,
         };
         if !self.password.is_empty() {
             connection.command(&["AUTH", &self.password])?;
@@ -97,6 +101,47 @@ impl ValkeyServer {
             connection.command(&["SELECT", &db])?;
         }
         Ok(connection)
+    }
+
+    fn connect_before(&self, deadline: Instant) -> std::io::Result<TcpStream> {
+        let mut last_error = std::io::Error::other("no addresses resolved");
+        for address in self.resolve_before(deadline)? {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(std::io::Error::from(std::io::ErrorKind::TimedOut));
+            }
+            match TcpStream::connect_timeout(&address, remaining) {
+                Ok(stream) => return Ok(stream),
+                Err(error) => last_error = error,
+            }
+        }
+        Err(last_error)
+    }
+
+    fn resolve_before(&self, deadline: Instant) -> std::io::Result<Vec<SocketAddr>> {
+        if let Ok(ip) = self.host.parse::<IpAddr>() {
+            return Ok(vec![SocketAddr::new(ip, self.port)]);
+        }
+        let runtime = async_db_runtime().map_err(std::io::Error::other)?;
+        let host = self.host.clone();
+        let port = self.port;
+        let (send, receive) = mpsc::sync_channel(1);
+        runtime.spawn(async move {
+            let result = tokio::time::timeout_at(
+                deadline.into(),
+                tokio::net::lookup_host((host.as_str(), port)),
+            )
+            .await
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))
+            .and_then(|addresses| addresses.map(Iterator::collect));
+            let _ = send.send(result);
+        });
+        receive
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|error| match error {
+                mpsc::RecvTimeoutError::Timeout => std::io::ErrorKind::TimedOut.into(),
+                mpsc::RecvTimeoutError::Disconnected => std::io::Error::other(error),
+            })?
     }
 
     /// Every key/value row, like upstream search_keys().
@@ -199,6 +244,10 @@ impl Engine for ValkeyServer {
         if text.is_empty() {
             return Ok(Vec::new());
         }
+        let _permit = self
+            .permits
+            .try_acquire()
+            .map_err(|_| EngineError::Message("valkey: too many concurrent queries".into()))?;
         let mut connection = self.connect()?;
         if !self.exact_match_only {
             return Ok(rows_to_items(self.search_keys(&mut connection, &text)?));
@@ -717,6 +766,45 @@ mod tests {
             .extra
             .insert("host".into(), toml::Value::String("127.0.0.1".into()));
         ValkeyServer::from_config(&config).expect("engine")
+    }
+
+    #[test]
+    fn excess_queries_fail_before_connecting() {
+        let engine = engine();
+        let _permits = engine.permits.try_acquire_many(4).unwrap();
+        let error = engine.search_offline(&parsed("key"), 1).unwrap_err();
+        assert!(error.to_string().contains("too many concurrent queries"));
+    }
+
+    #[test]
+    fn connects_to_a_configured_hostname() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut config = EngineConfig::new("valkey", "valkey_server", "", &["general"]);
+        config
+            .extra
+            .insert("host".into(), toml::Value::String("localhost".into()));
+        config.extra.insert(
+            "port".into(),
+            toml::Value::Integer(i64::from(listener.local_addr().unwrap().port())),
+        );
+        let engine = ValkeyServer::from_config(&config).unwrap();
+        let stream = engine
+            .connect_before(Instant::now() + Duration::from_secs(2))
+            .unwrap();
+        assert_eq!(stream.peer_addr().unwrap(), listener.local_addr().unwrap());
+    }
+
+    #[test]
+    fn expired_deadline_prevents_a_tcp_attempt() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let engine = engine_at(listener.local_addr().unwrap().port(), "", true);
+        let error = engine.connect_before(Instant::now()).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
     }
 
     #[test]

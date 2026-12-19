@@ -62,6 +62,14 @@ impl Sqlite {
             limit,
         }))
     }
+
+    fn open_database(&self) -> Result<rusqlite::Connection, EngineError> {
+        let flags =
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        rusqlite::Connection::open_with_flags(&self.database, flags).map_err(|error| {
+            EngineError::Message(format!("sqlite: cannot open {}: {error}", self.database))
+        })
+    }
 }
 
 /// Interrupts a SQLite query when its watchdog is not stopped in time.
@@ -74,8 +82,10 @@ impl InterruptWatchdog {
     fn start(handle: rusqlite::InterruptHandle, timeout: Duration) -> Self {
         let (stop, wait) = mpsc::channel();
         let thread = std::thread::spawn(move || {
-            if wait.recv_timeout(timeout).is_err() {
+            let mut interval = timeout;
+            while let Err(mpsc::RecvTimeoutError::Timeout) = wait.recv_timeout(interval) {
                 handle.interrupt();
+                interval = Duration::from_millis(25);
             }
         });
         Self {
@@ -124,11 +134,9 @@ impl Engine for Sqlite {
             .try_acquire()
             .map_err(|_| EngineError::Message("sqlite: too many concurrent queries".into()))?;
         let timeout = self.meta.timeout.max(Duration::from_millis(100));
-        let connection = rusqlite::Connection::open(&self.database).map_err(|error| {
-            EngineError::Message(format!("sqlite: cannot open {}: {error}", self.database))
-        })?;
+        let connection = self.open_database()?;
         connection
-            .busy_timeout(timeout)
+            .busy_timeout(timeout.min(Duration::from_millis(i32::MAX as u64)))
             .map_err(|error| EngineError::Message(format!("sqlite: cannot configure: {error}")))?;
         let _watchdog = InterruptWatchdog::start(connection.get_interrupt_handle(), timeout);
         let offset = i64::from(pageno.saturating_sub(1)) * self.limit;
@@ -228,6 +236,33 @@ mod tests {
             other => panic!("unexpected error: {other:?}"),
         }
         drop(permits);
+    }
+
+    #[test]
+    fn existing_databases_are_opened_read_only() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        rusqlite::Connection::open(file.path()).unwrap();
+        let engine = engine(file.path().to_str().unwrap());
+        assert!(engine.open_database().unwrap().is_readonly("main").unwrap());
+    }
+
+    #[test]
+    fn watchdog_interrupts_a_statement_started_after_the_deadline() {
+        let connection = rusqlite::Connection::open_in_memory().unwrap();
+        let watchdog = InterruptWatchdog::start(connection.get_interrupt_handle(), Duration::ZERO);
+        std::thread::sleep(Duration::from_millis(75));
+        let result: rusqlite::Result<i64> = connection.query_row(
+            "WITH RECURSIVE cnt(x) AS (
+                 SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 10000000
+             ) SELECT max(x) FROM cnt",
+            [],
+            |row| row.get(0),
+        );
+        assert!(matches!(
+            result.unwrap_err().sqlite_error_code(),
+            Some(rusqlite::ErrorCode::OperationInterrupted)
+        ));
+        drop(watchdog);
     }
 
     #[test]

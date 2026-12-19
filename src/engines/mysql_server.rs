@@ -4,8 +4,8 @@
 //! server and returns the rows as key/value results.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, LazyLock, mpsc};
+use std::time::{Duration, Instant};
 
 use tokio::sync::Semaphore;
 
@@ -47,7 +47,7 @@ pub(crate) struct SqlConnection {
     pub(crate) limit: i64,
     timeout: Duration,
     flavor: SqlFlavor,
-    permits: Semaphore,
+    permits: Arc<Semaphore>,
 }
 
 impl SqlConnection {
@@ -76,7 +76,7 @@ impl SqlConnection {
             } else {
                 SqlFlavor::Mysql
             },
-            permits: Semaphore::new(4),
+            permits: Arc::new(Semaphore::new(4)),
         })
     }
 
@@ -86,73 +86,137 @@ impl SqlConnection {
         query: &str,
         pageno: u32,
     ) -> Result<Vec<BTreeMap<String, String>>, String> {
-        use mysql::prelude::Queryable;
-        // Fail fast rather than queueing another blocking thread behind a stuck database.
-        let _permit = self
+        let permit = self
             .permits
-            .try_acquire()
-            .map_err(|_| "sql: too many concurrent queries".to_string())?;
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| "mysql: too many concurrent queries".to_string())?;
+        let deadline = Instant::now() + self.timeout;
         let options = mysql::OptsBuilder::new()
             .ip_or_hostname(Some(self.host.clone()))
             .tcp_port(self.port)
             .db_name(Some(self.database.clone()))
             .user(Some(self.username.clone()))
             .pass(Some(self.password.clone()))
-            .tcp_connect_timeout(Some(self.timeout))
-            .read_timeout(Some(self.timeout))
-            .write_timeout(Some(self.timeout));
-        let pool =
-            mysql::Pool::new(options).map_err(|error| format!("mysql: cannot connect: {error}"))?;
-        let mut connection = pool
-            .get_conn()
-            .map_err(|error| format!("mysql: cannot connect: {error}"))?;
-        if self.flavor == SqlFlavor::Mariadb {
-            let seconds = self.timeout.as_secs_f64();
+            .prefer_socket(false);
+        let query = query.to_owned();
+        let query_str = self.query_str.clone();
+        let flavor = self.flavor;
+        let limit = self.limit;
+        let offset = i64::from(pageno.saturating_sub(1)).saturating_mul(limit);
+        let (send, receive) = mpsc::sync_channel(1);
+        // Socket timeouts only bound individual reads, and DNS can block before the
+        // socket opens. Retain the permit until the worker exits.
+        std::thread::Builder::new()
+            .name("mysql-query".into())
+            .spawn(move || {
+                let rows = query_rows(options, flavor, &query_str, &query, limit, offset, deadline);
+                drop(permit);
+                let _ = send.send(rows);
+            })
+            .map_err(|error| format!("mysql: cannot start query worker: {error}"))?;
+        receive
+            .recv_timeout(remaining_time(deadline)?)
+            .map_err(|error| match error {
+                mpsc::RecvTimeoutError::Timeout => "mysql: query timed out".to_owned(),
+                mpsc::RecvTimeoutError::Disconnected => "mysql: query worker stopped".to_owned(),
+            })?
+    }
+}
+
+fn remaining_time(deadline: Instant) -> Result<Duration, String> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err("mysql: query timed out".into());
+    }
+    Ok(remaining)
+}
+
+fn query_rows(
+    options: mysql::OptsBuilder,
+    flavor: SqlFlavor,
+    query_str: &str,
+    query: &str,
+    limit: i64,
+    offset: i64,
+    deadline: Instant,
+) -> Result<Vec<BTreeMap<String, String>>, String> {
+    use mysql::prelude::Queryable;
+
+    let remaining = remaining_time(deadline)?;
+    let mut connection = mysql::Conn::new(
+        options
+            .tcp_connect_timeout(Some(remaining))
+            .read_timeout(Some(remaining))
+            .write_timeout(Some(remaining)),
+    )
+    .map_err(|error| format!("mysql: cannot connect: {error}"))?;
+    let remaining = remaining_time(deadline)?;
+    let select = match flavor {
+        SqlFlavor::Mysql => mysql_select_statement(query_str, remaining),
+        SqlFlavor::Mariadb => {
+            let seconds = remaining.as_millis().max(1) as f64 / 1000.0;
             connection
                 .query_drop(format!("SET SESSION max_statement_time = {seconds:.3}"))
-                .map_err(|error| format!("mysql: cannot set the statement timeout: {error}"))?;
+                .map_err(|error| format!("mariadb: cannot set the statement timeout: {error}"))?;
+            query_str.to_owned()
         }
-        let offset = i64::from(pageno.saturating_sub(1)) * self.limit;
-        let statement = format!(
-            "{} LIMIT {} OFFSET {}",
-            self.select_statement(),
-            self.limit,
-            offset
-        );
-        let rows: Vec<mysql::Row> = connection
-            .exec(statement.as_str(), (query,))
-            .map_err(|error| format!("mysql: query failed: {error}"))?;
-        let mut collected = Vec::new();
-        for row in rows {
-            let mut map = BTreeMap::new();
-            for (index, column) in row.columns_ref().iter().enumerate() {
-                let value = row
-                    .as_ref(index)
-                    .and_then(|value| mysql::from_value_opt::<String>(value.clone()).ok())
-                    .unwrap_or_default();
-                map.insert(column.name_str().to_string(), value);
-            }
-            collected.push(map);
+    };
+    remaining_time(deadline)?;
+    let statement = format!("{select} LIMIT {limit} OFFSET {offset}");
+    let rows = connection
+        .exec_iter(statement.as_str(), (query,))
+        .map_err(|error| format!("mysql: query failed: {error}"))?;
+    let mut collected = Vec::new();
+    for row in rows {
+        remaining_time(deadline)?;
+        let row = row.map_err(|error| format!("mysql: row failed: {error}"))?;
+        let mut map = BTreeMap::new();
+        for (index, column) in row.columns_ref().iter().enumerate() {
+            let value = row
+                .as_ref(index)
+                .and_then(|value| mysql::from_value_opt::<String>(value.clone()).ok())
+                .unwrap_or_default();
+            map.insert(column.name_str().to_string(), value);
         }
-        Ok(collected)
+        collected.push(map);
     }
+    remaining_time(deadline)?;
+    Ok(collected)
+}
 
-    /// MySQL accepts execution bounds only as an optimizer hint.
-    fn select_statement(&self) -> String {
-        if self.flavor != SqlFlavor::Mysql {
-            return self.query_str.clone();
-        }
-        let milliseconds = self.timeout.as_millis().max(1).min(u64::MAX as u128);
-        let hint = format!("MAX_EXECUTION_TIME({milliseconds})");
-        let (head, rest) = self.query_str.split_at(6);
-        let body = rest.trim_start();
-        // MySQL honours one hint block only, so extend an existing one.
-        if let Some(existing) = body.strip_prefix("/*+") {
-            format!("{head} /*+ {hint} {}", existing.trim_start())
-        } else {
-            format!("{head} /*+ {hint} */ {body}")
-        }
+fn mysql_select_statement(query: &str, timeout: Duration) -> String {
+    static TIME_HINT: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?i)\bMAX_EXECUTION_TIME\s*\(\s*([0-9]+)\s*\)|`(?:``|[^`])*`|'(?:''|\\.|[^'\\])*'|"(?:""|\\.|[^"\\])*""#,
+        )
+        .expect("valid hint pattern")
+    });
+    let mut millis = timeout.as_millis().max(1);
+    let (head, rest) = query.split_at(6);
+    let body = rest.trim_start();
+    if let Some((hints, select)) = body
+        .strip_prefix("/*+")
+        .and_then(|hints| hints.split_once("*/"))
+    {
+        let other_hints = TIME_HINT.replace_all(hints, |matched: &regex::Captures<'_>| {
+            let Some(value) = matched.get(1) else {
+                return matched[0].to_owned();
+            };
+            if let Ok(existing) = value.as_str().parse::<u128>()
+                && existing > 0
+            {
+                millis = millis.min(existing);
+            }
+            String::new()
+        });
+        let other_hints = other_hints.trim();
+        let separator = if other_hints.is_empty() { "" } else { " " };
+        return format!(
+            "{head} /*+ MAX_EXECUTION_TIME({millis}){separator}{other_hints} */{select}"
+        );
     }
+    format!("{head} /*+ MAX_EXECUTION_TIME({millis}) */ {body}")
 }
 
 /// A MySQL backed engine.
@@ -234,6 +298,30 @@ mod tests {
     }
 
     #[test]
+    fn merges_time_hints_using_the_strictest_positive_limit() {
+        let timeout = Duration::from_millis(2_000);
+        assert_eq!(
+            mysql_select_statement(
+                "select /*+ max_execution_time ( 25 ) MAX_EXECUTION_TIME(80) NO_ICP(docs) */ * FROM docs",
+                timeout,
+            ),
+            "select /*+ MAX_EXECUTION_TIME(25) NO_ICP(docs) */ * FROM docs"
+        );
+        assert_eq!(
+            mysql_select_statement("SELECT /*+ MAX_EXECUTION_TIME(0) */ ?", timeout),
+            "SELECT /*+ MAX_EXECUTION_TIME(2000) */ ?"
+        );
+        assert_eq!(
+            mysql_select_statement("SELECT /*+ MAX_EXECUTION_TIME(9000) */ ?", timeout),
+            "SELECT /*+ MAX_EXECUTION_TIME(2000) */ ?"
+        );
+        assert_eq!(
+            mysql_select_statement("SELECT /*+ QB_NAME(`MAX_EXECUTION_TIME(5)`) */ ?", timeout),
+            "SELECT /*+ MAX_EXECUTION_TIME(2000) QB_NAME(`MAX_EXECUTION_TIME(5)`) */ ?"
+        );
+    }
+
+    #[test]
     fn requires_a_select_statement() {
         let bare = EngineConfig::new("mysql", "mysql_server", "", &["general"]);
         assert!(MysqlServer::from_config(&bare).is_err());
@@ -249,7 +337,7 @@ mod tests {
         settings.timeout = Some(2.0);
         let engine = MysqlServer::from_config(&settings).expect("engine");
         assert_eq!(
-            engine.connection.select_statement(),
+            mysql_select_statement(&engine.connection.query_str, engine.connection.timeout),
             "SELECT /*+ MAX_EXECUTION_TIME(2000) NO_ICP(docs) */ * FROM docs"
         );
         settings.extra.insert(
@@ -258,12 +346,12 @@ mod tests {
         );
         let tight = MysqlServer::from_config(&settings).expect("engine");
         assert_eq!(
-            tight.connection.select_statement(),
+            mysql_select_statement(&tight.connection.query_str, tight.connection.timeout),
             "SELECT /*+ MAX_EXECUTION_TIME(2000) NO_ICP(docs) */ * FROM docs"
         );
         let plain = MysqlServer::from_config(&config()).expect("engine");
         assert_eq!(
-            plain.connection.select_statement(),
+            mysql_select_statement(&plain.connection.query_str, plain.connection.timeout),
             "SELECT /*+ MAX_EXECUTION_TIME(5000) */ * FROM docs WHERE body = ?"
         );
     }

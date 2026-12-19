@@ -4,10 +4,12 @@
 //! PostgreSQL database and returns the rows as key/value results.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, mpsc};
 use std::time::Duration;
 
+use futures::TryStreamExt;
 use tokio::sync::Semaphore;
+use tokio_postgres::types::{FromSql, ToSql, Type};
 
 use crate::engine::util::ResultBuilder;
 use crate::engine::{
@@ -30,10 +32,27 @@ const DEFAULTS: EngineDefaults = EngineDefaults {
     timeout: 5.0,
 };
 
+const MAX_ROWS: usize = 1_000;
+const MAX_RESULT_BYTES: usize = 8 * 1024 * 1024;
+
+pub(super) fn async_db_runtime() -> Result<&'static tokio::runtime::Runtime, EngineError> {
+    static RUNTIME: OnceLock<Result<tokio::runtime::Runtime, std::io::Error>> = OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .max_blocking_threads(8)
+                .enable_all()
+                .build()
+        })
+        .as_ref()
+        .map_err(|error| EngineError::Message(format!("database runtime: {error}")))
+}
+
 /// A PostgreSQL connection description.
 pub struct Postgresql {
     meta: EngineMeta,
-    permits: Semaphore,
+    permits: Arc<Semaphore>,
     host: String,
     port: u16,
     database: String,
@@ -61,10 +80,13 @@ impl Postgresql {
         let database = meta.opt_str("database").unwrap_or("").to_string();
         let username = meta.opt_str("username").unwrap_or("").to_string();
         let password = meta.opt_str("password").unwrap_or("").to_string();
-        let limit = meta.opt_i64("limit").unwrap_or(10).max(1);
+        let limit = meta
+            .opt_i64("limit")
+            .unwrap_or(10)
+            .clamp(1, MAX_ROWS as i64);
         Ok(Arc::new(Self {
             meta,
-            permits: Semaphore::new(4),
+            permits: Arc::new(Semaphore::new(4)),
             host,
             port,
             database,
@@ -129,26 +151,26 @@ impl Engine for Postgresql {
     fn search_offline(&self, query: &Query, pageno: u32) -> Result<Vec<EngineItem>, EngineError> {
         let offset = i64::from(pageno.saturating_sub(1)) * self.limit;
         let statement = format!("{} LIMIT {} OFFSET {}", self.query_str, self.limit, offset);
-        // Fail fast rather than queueing another blocking thread behind a stuck database.
-        let _permit = self
-            .permits
-            .try_acquire()
-            .map_err(|_| EngineError::Message("postgresql: too many concurrent queries".into()))?;
+        let permit =
+            self.permits.clone().try_acquire_owned().map_err(|_| {
+                EngineError::Message("postgresql: too many concurrent queries".into())
+            })?;
         let config = self.config();
         let text = query.query_text();
         let timeout = self.timeout();
-        // A private runtime on its own thread: this method may run inside a
-        // Tokio worker, where blocking on a nested runtime is not allowed.
-        let rows = std::thread::scope(|scope| {
-            std::thread::Builder::new()
-                .name("postgresql-query".into())
-                .spawn_scoped(scope, || run_query(&config, &statement, &text, timeout))
-                .map_err(|error| {
-                    EngineError::Message(format!("postgresql: cannot start query worker: {error}"))
-                })?
-                .join()
-                .map_err(|_| EngineError::Message("postgresql: query worker panicked".into()))?
-        })?;
+        let deadline = tokio::time::Instant::now() + timeout;
+        let (send, receive) = mpsc::sync_channel(1);
+        async_db_runtime()?.spawn(async move {
+            let rows =
+                tokio::time::timeout_at(deadline, run_query(&config, &statement, &text, deadline))
+                    .await
+                    .unwrap_or_else(|_| Err(query_timeout()));
+            drop(permit);
+            let _ = send.send(rows);
+        });
+        let rows = receive.recv().map_err(|error| {
+            EngineError::Message(format!("postgresql: query worker stopped: {error}"))
+        })??;
         Ok(rows
             .into_iter()
             .enumerate()
@@ -157,53 +179,139 @@ impl Engine for Postgresql {
     }
 }
 
-/// Runs one statement under a hard deadline covering connect and read.
-///
-/// Dropping the runtime on expiry closes the socket, so a peer that accepts
-/// the connection and then stays silent cannot strand the worker.
-fn run_query(
+fn query_timeout() -> EngineError {
+    EngineError::Message("postgresql: query timed out".into())
+}
+
+async fn run_query(
     config: &tokio_postgres::Config,
     statement: &str,
     text: &str,
-    timeout: Duration,
+    deadline: tokio::time::Instant,
 ) -> Result<Vec<BTreeMap<String, String>>, EngineError> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| EngineError::Message(format!("postgresql: runtime: {error}")))?;
-    runtime.block_on(async {
-        tokio::time::timeout(timeout, async {
-            let (client, connection) =
-                config
-                    .connect(tokio_postgres::NoTls)
-                    .await
-                    .map_err(|error| {
-                        EngineError::Message(format!("postgresql: cannot connect: {error}"))
-                    })?;
-            tokio::spawn(connection);
-            let rows = client.query(statement, &[&text]).await.map_err(|error| {
-                EngineError::Message(format!("postgresql: query failed: {error}"))
-            })?;
-            Ok(rows
-                .iter()
-                .map(|row| {
-                    row.columns()
-                        .iter()
-                        .enumerate()
-                        .map(|(column_index, column)| {
-                            let value = row
-                                .try_get::<usize, Option<String>>(column_index)
-                                .unwrap_or(None)
-                                .unwrap_or_default();
-                            (column.name().to_string(), value)
-                        })
-                        .collect()
-                })
-                .collect())
-        })
+    let (client, connection) = config
+        .connect(tokio_postgres::NoTls)
         .await
-        .map_err(|_| EngineError::Message("postgresql: query timed out".into()))?
-    })
+        .map_err(|error| EngineError::Message(format!("postgresql: cannot connect: {error}")))?;
+    // Keep the socket in the deadline-bound future so dropping it closes the connection.
+    tokio::select! {
+        biased;
+        rows = read_rows(&client, statement, text, deadline) => rows,
+        outcome = connection => Err(EngineError::Message(match outcome {
+            Ok(()) => "postgresql: connection closed before the query finished".into(),
+            Err(error) => format!("postgresql: connection failed: {error}"),
+        })),
+    }
+}
+
+async fn read_rows(
+    client: &tokio_postgres::Client,
+    statement: &str,
+    text: &str,
+    deadline: tokio::time::Instant,
+) -> Result<Vec<BTreeMap<String, String>>, EngineError> {
+    let params: [&(dyn ToSql + Sync); 1] = [&text];
+    let stream = client
+        .query_raw(statement, params)
+        .await
+        .map_err(|error| EngineError::Message(format!("postgresql: query failed: {error}")))?;
+    let mut stream = std::pin::pin!(stream);
+    let mut rows = Vec::new();
+    let mut bytes = 0usize;
+    while rows.len() < MAX_ROWS {
+        if tokio::time::Instant::now() >= deadline {
+            return Err(query_timeout());
+        }
+        let Some(row) = stream
+            .try_next()
+            .await
+            .map_err(|error| EngineError::Message(format!("postgresql: row failed: {error}")))?
+        else {
+            break;
+        };
+        let mut fields = BTreeMap::new();
+        for (index, column) in row.columns().iter().enumerate() {
+            let value: Option<ScalarText> = row.try_get(index).map_err(|error| {
+                EngineError::Message(format!(
+                    "postgresql: cannot decode column {} ({}): {error}",
+                    column.name(),
+                    column.type_(),
+                ))
+            })?;
+            if let Some(value) = value {
+                bytes += column.name().len() + value.text.len().max(value.wire_bytes);
+                if bytes > MAX_RESULT_BYTES {
+                    return Err(EngineError::Message(
+                        "postgresql: result byte limit exceeded".into(),
+                    ));
+                }
+                fields.insert(column.name().to_string(), value.text);
+            }
+        }
+        rows.push(fields);
+    }
+    if tokio::time::Instant::now() >= deadline {
+        return Err(query_timeout());
+    }
+    Ok(rows)
+}
+
+#[derive(Debug)]
+struct ScalarText {
+    text: String,
+    wire_bytes: usize,
+}
+
+impl<'a> FromSql<'a> for ScalarText {
+    fn from_sql(
+        ty: &Type,
+        raw: &'a [u8],
+    ) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+        if raw.len() > MAX_RESULT_BYTES {
+            return Err("result byte limit exceeded".into());
+        }
+        let text = match *ty {
+            Type::INT2 => i16::from_sql(ty, raw)?.to_string(),
+            Type::INT4 => i32::from_sql(ty, raw)?.to_string(),
+            Type::INT8 => i64::from_sql(ty, raw)?.to_string(),
+            Type::OID => u32::from_sql(ty, raw)?.to_string(),
+            Type::FLOAT4 => f32::from_sql(ty, raw)?.to_string(),
+            Type::FLOAT8 => f64::from_sql(ty, raw)?.to_string(),
+            Type::BOOL => bool::from_sql(ty, raw)?.to_string(),
+            Type::BYTEA => format!("<{} bytes>", raw.len()),
+            Type::UUID => {
+                let bytes: [u8; 16] = raw.try_into()?;
+                let hex = crate::engine::util::hex_encode(&bytes);
+                format!(
+                    "{}-{}-{}-{}-{}",
+                    &hex[..8],
+                    &hex[8..12],
+                    &hex[12..16],
+                    &hex[16..20],
+                    &hex[20..]
+                )
+            }
+            Type::JSONB => match raw {
+                [1, json @ ..] => std::str::from_utf8(json)?.to_owned(),
+                _ => return Err("unsupported JSONB encoding".into()),
+            },
+            Type::JSON => std::str::from_utf8(raw)?.to_owned(),
+            _ => match ty.kind() {
+                tokio_postgres::types::Kind::Domain(base) => return Self::from_sql(base, raw),
+                tokio_postgres::types::Kind::Enum(_) => std::str::from_utf8(raw)?.to_owned(),
+                _ if <&str as FromSql>::accepts(ty) => <&str>::from_sql(ty, raw)?.to_owned(),
+                _ => return Err(format!("unsupported PostgreSQL type {ty}").into()),
+            },
+        };
+        Ok(Self {
+            text,
+            wire_bytes: raw.len(),
+        })
+    }
+
+    fn accepts(_: &Type) -> bool {
+        true
+    }
 }
 
 /// One row as a key/value result (upstream KeyValue result type).
@@ -224,6 +332,43 @@ pub(crate) fn row_to_item(index: usize, row: BTreeMap<String, String>) -> Engine
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decodes_postgres_scalars_and_distinguishes_null_from_errors() {
+        for (ty, bytes, expected) in [
+            (Type::TEXT, b"hello".to_vec(), "hello"),
+            (Type::VARCHAR, b"varchar".to_vec(), "varchar"),
+            (Type::NAME, b"name".to_vec(), "name"),
+            (Type::INT2, (-2i16).to_be_bytes().to_vec(), "-2"),
+            (Type::INT4, 42i32.to_be_bytes().to_vec(), "42"),
+            (
+                Type::INT8,
+                i64::MAX.to_be_bytes().to_vec(),
+                "9223372036854775807",
+            ),
+            (Type::FLOAT4, 1.5f32.to_be_bytes().to_vec(), "1.5"),
+            (Type::FLOAT8, 2.25f64.to_be_bytes().to_vec(), "2.25"),
+            (Type::BOOL, vec![1], "true"),
+            (Type::JSON, br#"{"value":1}"#.to_vec(), r#"{"value":1}"#),
+            (Type::JSONB, b"\x01[1,true]".to_vec(), "[1,true]"),
+            (
+                Type::UUID,
+                vec![0xab; 16],
+                "abababab-abab-abab-abab-abababababab",
+            ),
+        ] {
+            assert_eq!(ScalarText::from_sql(&ty, &bytes).unwrap().text, expected);
+        }
+        assert!(
+            Option::<ScalarText>::from_sql_null(&Type::INT4)
+                .unwrap()
+                .is_none()
+        );
+        assert!(ScalarText::from_sql(&Type::TEXT, &[0xff]).is_err());
+        assert!(ScalarText::from_sql(&Type::INT4, &[0]).is_err());
+        assert!(ScalarText::from_sql(&Type::JSONB, &[2, b'0']).is_err());
+        assert!(ScalarText::from_sql(&Type::TEXT, &vec![b'a'; MAX_RESULT_BYTES + 1]).is_err());
+    }
 
     fn config() -> EngineConfig {
         let mut config = EngineConfig::new("postgresql", "postgresql", "", &["general"]);

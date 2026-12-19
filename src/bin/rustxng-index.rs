@@ -3069,34 +3069,58 @@ fn scope_matches_site(scope: &str, site: &PlannedSite, within_seed_path: bool) -
         }
         let seed_path = seed_directory(seed);
         let scope_path = scope_url.path();
-        scope_path.starts_with(&seed_path) || seed_path.starts_with(scope_path)
+        path_in_scope(scope_path, &seed_path) || path_in_scope(&seed_path, scope_path)
     })
 }
 
-/// Whether the deletion pass covers a URL: one of the `--scope` prefixes, or
-/// else the hosts of the seeds (their directories with `--within-seed-path`).
-///
-/// The longest prefix decides when a deferred scope overlaps another one. A
-/// site whose scopes are all deferred covers nothing, not its whole host.
-fn prune_covers(url: &str, options: &Options, seeds: &[String]) -> bool {
-    if !options.scope.is_empty() || !options.deferred_scope.is_empty() {
-        let longest = |prefixes: &[String]| {
-            let matching = prefixes.iter().filter(|prefix| url.starts_with(*prefix));
-            matching.map(String::len).max()
-        };
-        return longest(&options.scope) > longest(&options.deferred_scope);
-    }
-    let Ok(parsed) = url::Url::parse(url) else {
-        return false;
+fn scope_path(path: &str) -> &str {
+    path.strip_suffix('/')
+        .filter(|parent| !parent.ends_with('/'))
+        .unwrap_or(path)
+}
+
+fn path_in_scope(path: &str, scope: &str) -> bool {
+    let scope = scope_path(scope);
+    path.strip_prefix(scope)
+        .is_some_and(|suffix| suffix.is_empty() || scope.ends_with('/') || suffix.starts_with('/'))
+}
+
+fn matching_scope_length(target: &url::Url, scope: &url::Url) -> Option<usize> {
+    (target.origin() == scope.origin() && path_in_scope(target.path(), scope.path()))
+        .then(|| scope_path(scope.path()).len())
+}
+
+fn prune_coverage<'a>(options: &'a Options, seeds: &[String]) -> impl Fn(&str) -> bool + 'a {
+    let parse = |urls: &[String]| {
+        urls.iter()
+            .filter_map(|url| url::Url::parse(url).ok())
+            .filter(|url| matches!(url.scheme(), "http" | "https"))
+            .collect::<Vec<_>>()
     };
-    seeds.iter().any(|seed| {
-        let Ok(origin) = url::Url::parse(seed) else {
+    let direct = parse(&options.scope);
+    let deferred = parse(&options.deferred_scope);
+    let seeds = seeds
+        .iter()
+        .filter_map(|seed| Some((url::Url::parse(seed).ok()?, seed_directory(seed))))
+        .collect::<Vec<_>>();
+    move |url| {
+        let Ok(target) = url::Url::parse(url) else {
             return false;
         };
-        same_site(&origin, &parsed)
-            && (!options.within_seed_path
-                || parsed.path().starts_with(seed_directory(seed).as_str()))
-    })
+        if !options.scope.is_empty() || !options.deferred_scope.is_empty() {
+            let longest = |scopes: &[url::Url]| {
+                scopes
+                    .iter()
+                    .filter_map(|scope| matching_scope_length(&target, scope))
+                    .max()
+            };
+            return longest(&direct) > longest(&deferred);
+        }
+        seeds.iter().any(|(origin, directory)| {
+            same_site(origin, &target)
+                && (!options.within_seed_path || target.path().starts_with(directory))
+        })
+    }
 }
 
 /// Delete the documents in scope that this run never visited, printing each
@@ -3108,10 +3132,11 @@ fn prune_missing(
     seen: &HashSet<String>,
     meta: &Mutex<UrlMetaStore>,
 ) -> Result<(), String> {
+    let covers = prune_coverage(options, seeds);
     let mut missing: Vec<String> = index
         .urls()?
         .into_iter()
-        .filter(|url| prune_covers(url, options, seeds) && !seen.contains(url))
+        .filter(|url| covers(url) && !seen.contains(url))
         .collect();
     missing.sort();
     if missing.is_empty() {
@@ -3409,6 +3434,10 @@ fn fetch(
         links: found,
     })
 }
+
+#[cfg(test)]
+#[path = "../../tests/index_integrity_v1.rs"]
+mod index_integrity;
 
 #[cfg(test)]
 mod tests {
@@ -3884,6 +3913,10 @@ mod tests {
         options.delay_ms = 0;
         options.workers = 1;
         options
+    }
+
+    fn prune_covers(url: &str, options: &Options, seeds: &[String]) -> bool {
+        prune_coverage(options, seeds)(url)
     }
 
     #[test]
@@ -5976,6 +6009,24 @@ interval = "24h"
             !conditional.load(Ordering::SeqCst),
             "a deferred prune still needs every page read again"
         );
+    }
+
+    #[test]
+    fn explicit_pruning_preserves_urls_outside_the_origin_and_path() {
+        index_integrity::assert_origin_and_path_pruning(|index, index_dir, scope, deferred| {
+            let mut options = Options::defaults();
+            options.index = index_dir.to_path_buf();
+            options.scope = vec![scope.to_string()];
+            options.deferred_scope = deferred.iter().map(ToString::to_string).collect();
+            prune_missing(
+                index,
+                &options,
+                &[],
+                &HashSet::new(),
+                &Mutex::new(UrlMetaStore::default()),
+            )
+            .unwrap();
+        });
     }
 
     #[test]
