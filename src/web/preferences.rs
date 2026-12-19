@@ -22,6 +22,14 @@ pub const COOKIE_RESULTS_ON_NEW_TAB: &str = "results_on_new_tab";
 pub const COOKIE_INFINITE_SCROLL: &str = "infinite_scroll";
 pub const COOKIE_CENTER_ALIGNMENT: &str = "center_alignment";
 
+/// Hidden form fields that tell an emptied checkbox group from an absent one.
+///
+/// The preferences template names the same fields.
+pub const ENGINES_SHOWN: &str = "engines_shown";
+pub const PLUGINS_SHOWN: &str = "plugins_shown";
+/// Also accepted from scripted posts to switch image proxying off.
+pub const IMAGE_PROXY_SHOWN: &str = "image_proxy_off";
+
 /// The preferences of one visitor.
 #[derive(Debug, Clone)]
 pub struct Preferences {

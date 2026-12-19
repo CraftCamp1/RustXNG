@@ -327,6 +327,17 @@ fn configured_proxy(scheme: &str, address: &str) -> Result<reqwest::Proxy, Netwo
     .map_err(|error| NetworkError::Build(error.to_string()))
 }
 
+/// Awaits a self-bounded cache operation without charging the fetch deadline.
+async fn off_budget<T>(
+    deadline: &mut tokio::time::Instant,
+    operation: impl std::future::Future<Output = T>,
+) -> T {
+    let started = tokio::time::Instant::now();
+    let value = operation.await;
+    *deadline += started.elapsed();
+    value
+}
+
 /// Build a client from the outgoing settings, optionally through another proxy.
 fn build_client(
     outgoing: &crate::settings::Outgoing,
@@ -660,7 +671,7 @@ impl Network {
         max_bytes: Option<usize>,
         media: bool,
     ) -> Result<EngineResponse, NetworkError> {
-        let deadline = tokio::time::Instant::now() + timeout;
+        let mut deadline = tokio::time::Instant::now() + timeout;
         let url = reqwest::Url::parse(&request.url)
             .map_err(|error| NetworkError::Build(error.to_string()))?;
         let host = url.host_str().unwrap_or_default();
@@ -704,30 +715,31 @@ impl Network {
             .transpose()?;
         // The fast path needs no request lock. On a miss, only one caller for
         // this cache and full request identity contacts the origin at a time.
+        // Cache time is credited back: a slow cache must not fail an engine.
         let (_request_guard, mut stale) =
             if let (Some(cache), Some(key)) = (cache, cache_key.as_deref()) {
-                if let Some(cached) = tokio::time::timeout_at(deadline, cache.get(key))
-                    .await
-                    .map_err(|_| NetworkError::Timeout)?
-                {
+                if let Some(cached) = off_budget(&mut deadline, cache.get(key)).await {
                     return Ok(cached_response(cached));
                 }
-                let guard = tokio::time::timeout_at(deadline, cache.request_lock(key).lock_owned())
-                    .await
-                    .map_err(|_| NetworkError::Timeout)?;
+                let stalled = cache.stalled();
+                let guard = tokio::time::timeout_at(
+                    deadline + cache.max_stall(),
+                    cache.request_lock(key).lock_owned(),
+                )
+                .await
+                .map_err(|_| NetworkError::Timeout)?;
+                deadline += cache
+                    .stalled()
+                    .saturating_sub(stalled)
+                    .min(cache.max_stall());
                 // A previous caller may have populated the cache while we waited.
-                if let Some(cached) = tokio::time::timeout_at(deadline, cache.get(key))
-                    .await
-                    .map_err(|_| NetworkError::Timeout)?
-                {
+                if let Some(cached) = off_budget(&mut deadline, cache.get(key)).await {
                     debug!(%host, "cache hit");
                     return Ok(cached_response(cached));
                 }
                 // An expired entry is still stored: its validators let the
                 // origin answer 304 instead of resending the whole body.
-                let stale = tokio::time::timeout_at(deadline, cache.get_with_stale(key))
-                    .await
-                    .map_err(|_| NetworkError::Timeout)?;
+                let stale = off_budget(&mut deadline, cache.get_with_stale(key)).await;
                 (Some(guard), stale)
             } else {
                 (None, None)
@@ -772,41 +784,23 @@ impl Network {
                                 continue;
                             }
                             if let (Some(cache), Some(key)) = (cache, cache_key.as_deref()) {
-                                if tokio::time::timeout_at(deadline, cache.refresh(key))
-                                    .await
-                                    .is_err()
-                                {
-                                    debug!(%host, "cache refresh timed out");
-                                }
+                                cache.refresh(key).await;
                             }
                             debug!(%host, "304 not modified, reusing cached response");
                             return Ok(cached_response(stale));
                         }
                     }
                     if let (Some(cache), Some(key)) = (cache, cache_key.as_deref()) {
-                        if response.status == 200
-                            && !response.body.is_empty()
-                            && tokio::time::timeout_at(
-                                deadline,
-                                cache.set(
-                                    key,
-                                    CachedResponse {
-                                        status: response.status,
-                                        final_url: response.final_url.clone(),
-                                        headers: std::sync::Arc::new(response.headers.clone()),
-                                        body: std::sync::Arc::new(response.body.clone()),
-                                        etag: validator(&response.headers, "etag"),
-                                        last_modified: validator(
-                                            &response.headers,
-                                            "last-modified",
-                                        ),
-                                    },
-                                ),
-                            )
-                            .await
-                            .is_err()
-                        {
-                            debug!(%host, "cache write timed out");
+                        if response.status == 200 && !response.body.is_empty() {
+                            let entry = CachedResponse {
+                                status: response.status,
+                                final_url: response.final_url.clone(),
+                                headers: std::sync::Arc::new(response.headers.clone()),
+                                body: std::sync::Arc::new(response.body.clone()),
+                                etag: validator(&response.headers, "etag"),
+                                last_modified: validator(&response.headers, "last-modified"),
+                            };
+                            off_budget(&mut deadline, cache.set(key, entry)).await;
                         }
                     }
                     // A 429 usually clears within a second. Retrying once keeps

@@ -28,6 +28,7 @@ use sha2::{Digest, Sha256};
 use super::AppState;
 use super::limiter::ClientAddr;
 use crate::mcp::McpServer;
+use crate::research::stream::shutdown_requested;
 
 /// Path the MCP endpoint is mounted at.
 pub const PATH: &str = "/mcp";
@@ -46,6 +47,16 @@ pub fn router(state: AppState) -> Router {
     let mut config = StreamableHttpServerConfig::default().enforce_origin_validation();
     if !settings.mcp.allowed_hosts.is_empty() {
         config = config.with_allowed_hosts(settings.mcp.allowed_hosts.clone());
+    }
+    // Cancelling the transport closes its open streams. Without a live sender
+    // there is nothing to wait for.
+    if state.shutdown.has_changed().is_ok() {
+        let token = config.cancellation_token.clone();
+        let shutdown = state.shutdown.clone();
+        tokio::spawn(async move {
+            shutdown_requested(shutdown).await;
+            token.cancel();
+        });
     }
     let searcher = state.searcher.clone();
     let pages = Arc::new(searcher.page_reader.clone());

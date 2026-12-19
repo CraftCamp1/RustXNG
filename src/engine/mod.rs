@@ -125,7 +125,7 @@ impl EngineResponse {
     }
 
     pub fn html(&self) -> Result<Html, EngineError> {
-        Ok(Html::parse_document(&self.text()))
+        crate::content::parse_html(&self.text()).map_err(EngineError::Parse)
     }
 
     pub fn header(&self, name: &str) -> Option<&str> {
@@ -319,7 +319,11 @@ impl EngineMeta {
             safesearch: config.safesearch.unwrap_or(defaults.safesearch),
             language_support: config.language_support.unwrap_or(defaults.language_support),
             weight: config.weight.unwrap_or(defaults.weight),
-            timeout: Duration::from_secs_f64(config.timeout.unwrap_or(defaults.timeout).max(0.1)),
+            // Embedders can skip validation, so an unusable value falls back.
+            timeout: crate::settings::timeout_from_secs(
+                config.timeout.unwrap_or(defaults.timeout).max(0.1),
+            )
+            .unwrap_or_else(|| Duration::from_secs_f64(defaults.timeout)),
             base_url: config
                 .base_url
                 .clone()

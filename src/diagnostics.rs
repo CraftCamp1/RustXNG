@@ -18,6 +18,9 @@ pub struct Readiness {
     pub local_index: bool,
     /// Why the instance cannot search. Empty when `ready` is true.
     pub reasons: Vec<String>,
+    /// Configured sources that are broken, whether or not others can answer.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub degraded: Vec<String>,
 }
 
 impl Readiness {
@@ -53,7 +56,35 @@ impl Readiness {
             engines,
             local_index,
             reasons,
+            degraded: Vec::new(),
         }
+    }
+
+    /// Records configured indexes that exist on disk but did not open.
+    ///
+    /// A path nothing was built at is not a fault: the defaults name both.
+    pub fn with_index_state(
+        mut self,
+        settings: &Settings,
+        local_open: bool,
+        wikipedia_open: bool,
+    ) -> Self {
+        for (name, path, open) in [
+            ("local", &settings.search.local_index_path, local_open),
+            (
+                "wikipedia",
+                &settings.search.wikipedia_index_path,
+                wikipedia_open,
+            ),
+        ] {
+            let path = path.trim();
+            if !open && !path.is_empty() && std::path::Path::new(path).exists() {
+                // `/readyz` is public, so the path itself stays out.
+                self.degraded
+                    .push(format!("the {name} index could not be opened"));
+            }
+        }
+        self
     }
 }
 
@@ -73,12 +104,31 @@ mod tests {
                 ready: true,
                 engines: 1,
                 local_index: false,
-                reasons: Vec::new()
+                reasons: Vec::new(),
+                degraded: Vec::new()
             }
         );
         let empty = Readiness::evaluate(&settings, 0, None);
         assert!(!empty.ready);
         assert_eq!(empty.reasons.len(), 2);
+    }
+
+    #[test]
+    fn only_an_existing_unopened_index_is_degraded() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut settings = Settings::defaults();
+        settings.search.local_index_path = directory.path().display().to_string();
+        settings.search.wikipedia_index_path =
+            directory.path().join("absent").display().to_string();
+        let evaluate = |open| {
+            Readiness::evaluate(&settings, 1, Some(open)).with_index_state(&settings, open, false)
+        };
+        assert_eq!(
+            evaluate(false).degraded,
+            ["the local index could not be opened"]
+        );
+        assert!(evaluate(false).ready, "an engine still answers");
+        assert!(evaluate(true).degraded.is_empty());
     }
 
     #[test]

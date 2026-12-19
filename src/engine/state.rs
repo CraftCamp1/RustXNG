@@ -714,7 +714,9 @@ impl EngineStates {
                 // Repeated soft failures degrade into a short suspension,
                 // exactly like upstream's ban_time_on_fail.
                 if state.consecutive_failures >= 2 {
-                    (state.consecutive_failures * settings.ban_time_on_fail)
+                    state
+                        .consecutive_failures
+                        .saturating_mul(settings.ban_time_on_fail)
                         .min(settings.max_ban_time_on_fail)
                 } else {
                     0

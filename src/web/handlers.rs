@@ -1,14 +1,16 @@
 //! Request handlers, ported from the view functions of `searx/webapp.py`.
 
 use axum::Form;
-use axum::body::Bytes;
-use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::body::{Body, Bytes};
+use axum::extract::{FromRequest, Query, Request, State};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
 use super::limiter::{ClientAddr, LimiterVerdict};
-use super::preferences::{Preferences, join_list, split_list};
+use super::preferences::{
+    ENGINES_SHOWN, IMAGE_PROXY_SHOWN, PLUGINS_SHOWN, Preferences, join_list, split_list,
+};
 use super::{
     AboutTemplate, AppState, ErrorTemplate, IndexTemplate, PreferencesTemplate, ResultView,
     ResultsTemplate, StatsTemplate, category_views, engine_views, render, with_cookies,
@@ -92,7 +94,11 @@ pub async fn index(
     {
         return run_search(state, params, headers, peer).await;
     }
-    search_form(&state, &headers, None)
+    let mode = params
+        .mode
+        .as_deref()
+        .and_then(|mode| mode.parse::<crate::settings::SearchMode>().ok());
+    search_form(&state, &headers, mode, None)
 }
 
 /// `GET /search`.
@@ -110,22 +116,49 @@ pub async fn search_post(
     State(state): State<AppState>,
     peer: ClientAddr,
     headers: HeaderMap,
-    Form(params): Form<SearchParams>,
+    request: Request,
 ) -> Response {
-    run_search(state, params, headers, peer).await
+    let body = match Bytes::from_request(request, &state).await {
+        Ok(body) => body,
+        Err(rejection) => return rejection.into_response(),
+    };
+    // Rebuilt so a rejected form can still be answered in the requested format.
+    let mut form = Request::new(Body::from(body.clone()));
+    *form.method_mut() = Method::POST;
+    if let Some(content_type) = headers.get(header::CONTENT_TYPE) {
+        form.headers_mut()
+            .insert(header::CONTENT_TYPE, content_type.clone());
+    }
+    match Form::<SearchParams>::from_request(form, &state).await {
+        Ok(Form(params)) => run_search(state, params, headers, peer).await,
+        Err(rejection)
+            if parse_form(&String::from_utf8_lossy(&body))
+                .iter()
+                .any(|(name, value)| name == "format" && value == "json") =>
+        {
+            super::extract_api::error(rejection.status(), &rejection.body_text())
+        }
+        Err(rejection) => rejection.into_response(),
+    }
 }
 
-fn search_form(state: &AppState, headers: &HeaderMap, error: Option<String>) -> Response {
+fn search_form(
+    state: &AppState,
+    headers: &HeaderMap,
+    mode: Option<crate::settings::SearchMode>,
+    error: Option<String>,
+) -> Response {
     let preferences = preferences_of(headers, state);
     let categories = category_views(&state.searcher, &preferences.categories);
     render(IndexTemplate {
+        mode: mode.map(|mode| mode.to_string()).unwrap_or_default(),
         instance_name: state.settings().general.instance_name.clone(),
         version: VERSION.to_string(),
         query: String::new(),
         categories,
         engines: engine_views(&state.searcher),
         method: preferences.method,
-        autocomplete: preferences.autocomplete,
+        autocomplete: autocomplete_for(mode, preferences.autocomplete),
         autocomplete_min: state.settings().search.autocomplete_min,
         has_error: error.is_some(),
         error: error.unwrap_or_default(),
@@ -136,6 +169,15 @@ fn search_form(state: &AppState, headers: &HeaderMap, error: Option<String>) -> 
 }
 
 use crate::settings::MAX_PAGENO;
+
+/// Suggestions come from external providers, which `local_only` rules out.
+fn autocomplete_for(mode: Option<crate::settings::SearchMode>, preferred: String) -> String {
+    if mode == Some(crate::settings::SearchMode::LocalOnly) {
+        "none".to_string()
+    } else {
+        preferred
+    }
+}
 
 /// Run a search and render it in the requested format.
 async fn run_search(
@@ -148,24 +190,27 @@ async fn run_search(
     let settings = searcher.settings.clone();
     let preferences = preferences_of(&headers, &state);
 
-    let format = params
-        .format
-        .clone()
-        .filter(|format| !format.is_empty())
-        .unwrap_or_else(|| "html".to_string());
+    let requested = params.format.clone().filter(|format| !format.is_empty());
+    // Errors follow `Accept` when the request names no format.
+    let error_format = match &requested {
+        Some(format) => format.clone(),
+        None if super::accepts_json(&headers) => "json".to_string(),
+        None => "html".to_string(),
+    };
+    let format = requested.unwrap_or_else(|| "html".to_string());
+    let reject =
+        |status: StatusCode, message: &str| format_error(&state, &error_format, status, message);
     // Check the limiter before validating the rest of the query: a rejected
     // request still costs a response, so an invalid one must not be free.
     if let Some(response) = limiter_response(
         &state,
-        &format,
+        &error_format,
         state.limiter.check(peer.0, &headers, &format),
     ) {
         return response;
     }
     if !settings.search.formats.contains(&format) {
-        return format_error(
-            &state,
-            &format,
+        return reject(
             StatusCode::BAD_REQUEST,
             &format!("format {format:?} is not enabled on this instance"),
         );
@@ -173,12 +218,10 @@ async fn run_search(
 
     let raw_query = params.q.clone().unwrap_or_default();
     if raw_query.trim().is_empty() {
-        return format_error(&state, &format, StatusCode::BAD_REQUEST, "missing query");
+        return reject(StatusCode::BAD_REQUEST, "missing query");
     }
     if raw_query.chars().count() > MAX_QUERY_CHARS {
-        return format_error(
-            &state,
-            &format,
+        return reject(
             StatusCode::BAD_REQUEST,
             &format!("query is too long: the limit is {MAX_QUERY_CHARS} characters"),
         );
@@ -188,7 +231,7 @@ async fn run_search(
     ) {
         Ok(language) => language,
         Err(message) => {
-            return format_error(&state, &format, StatusCode::BAD_REQUEST, &message);
+            return reject(StatusCode::BAD_REQUEST, &message);
         }
     };
 
@@ -196,7 +239,7 @@ async fn run_search(
         match super::scrape_api::token_budget(params.tokenizer.as_deref(), params.max_tokens) {
             Ok((_, budget)) => budget,
             Err(message) => {
-                return format_error(&state, &format, StatusCode::BAD_REQUEST, &message);
+                return reject(StatusCode::BAD_REQUEST, &message);
             }
         };
 
@@ -206,7 +249,7 @@ async fn run_search(
     ) {
         Ok(include) => include,
         Err(message) => {
-            return format_error(&state, &format, StatusCode::BAD_REQUEST, &message);
+            return reject(StatusCode::BAD_REQUEST, &message);
         }
     };
 
@@ -219,7 +262,7 @@ async fn run_search(
     {
         Ok(mode) => mode,
         Err(message) => {
-            return format_error(&state, &format, StatusCode::BAD_REQUEST, &message);
+            return reject(StatusCode::BAD_REQUEST, &message);
         }
     };
 
@@ -230,7 +273,7 @@ async fn run_search(
     );
     let locale = match requested_locale(params.locale.as_deref()) {
         Ok(locale) => locale,
-        Err(message) => return format_error(&state, &format, StatusCode::BAD_REQUEST, message),
+        Err(message) => return reject(StatusCode::BAD_REQUEST, message),
     };
     let explicit_locale = locale.is_some();
     query.locale = locale.unwrap_or_else(|| preferences.locale.clone());
@@ -239,7 +282,7 @@ async fn run_search(
     // paging links and never reached the engines.
     if let Some(language) = params.language.as_deref() {
         if let Err(message) = query.apply_language_param(language) {
-            return format_error(&state, &format, StatusCode::BAD_REQUEST, &message);
+            return reject(StatusCode::BAD_REQUEST, &message);
         }
     }
     let language_requested = !query.languages.is_empty();
@@ -266,7 +309,7 @@ async fn run_search(
                 "timeout_limit must be a finite number of seconds greater than 0 and at most {}",
                 crate::aggregator::MAX_TIMEOUT_LIMIT
             );
-            return format_error(&state, &format, StatusCode::BAD_REQUEST, &message);
+            return reject(StatusCode::BAD_REQUEST, &message);
         }
         query.timeout_limit = Some(timeout_limit);
     }
@@ -292,9 +335,7 @@ async fn run_search(
         MAX_PAGENO
     };
     if query.pageno > page_limit {
-        return format_error(
-            &state,
-            &format,
+        return reject(
             StatusCode::BAD_REQUEST,
             &format!("page number is out of range: {page_limit} is the maximum number of pages"),
         );
@@ -352,7 +393,7 @@ async fn run_search(
 
     let response = searcher.search(request).await;
     if let Some(error) = &response.error {
-        return format_error(&state, &format, StatusCode::BAD_REQUEST, error);
+        return reject(StatusCode::BAD_REQUEST, error);
     }
     if let Some(url) = response.redirect_url.clone() {
         // `redirect_url` is engine-controlled: `Redirect::to` panics on a
@@ -386,12 +427,8 @@ async fn run_search(
                 .await;
                 match built {
                     Ok(Ok(value)) => axum::Json(value).into_response(),
-                    Ok(Err(message)) => {
-                        format_error(&state, &format, StatusCode::BAD_REQUEST, &message)
-                    }
-                    Err(_) => format_error(
-                        &state,
-                        &format,
+                    Ok(Err(message)) => reject(StatusCode::BAD_REQUEST, &message),
+                    Err(_) => reject(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         "the response could not be prepared",
                     ),
@@ -424,6 +461,10 @@ fn results_page(
     engines: &[String],
 ) -> Response {
     let base = state.base_url();
+    let mode = params
+        .mode
+        .as_deref()
+        .and_then(|mode| mode.parse::<crate::settings::SearchMode>().ok());
     let query = response.query.clone();
     let category = categories.join(",");
     let engine = engines.join(",");
@@ -444,8 +485,8 @@ fn results_page(
     if !time_range.is_empty() {
         base_params.push(("time_range", time_range));
     }
-    if let Some(mode) = params.mode.clone().filter(|mode| !mode.is_empty()) {
-        base_params.push(("mode", mode));
+    if let Some(mode) = mode {
+        base_params.push(("mode", mode.to_string()));
     }
     let count = response.results.len().max(1) as u32;
     let page_of = |page: u32| {
@@ -526,6 +567,7 @@ fn results_page(
         instance_name: state.settings().general.instance_name.clone(),
         version: VERSION.to_string(),
         query: response.search_query.clone(),
+        mode: mode.map(|mode| mode.to_string()).unwrap_or_default(),
         has_results: !results.is_empty(),
         results,
         has_answers: !response.answers.is_empty(),
@@ -550,7 +592,7 @@ fn results_page(
         categories: category_views(&state.searcher, categories),
         engines: engine_views(&state.searcher),
         method: preferences.method.clone(),
-        autocomplete: preferences.autocomplete.clone(),
+        autocomplete: autocomplete_for(mode, preferences.autocomplete.clone()),
         autocomplete_min: state.settings().search.autocomplete_min,
         time_range: params.time_range.clone().unwrap_or_default(),
         time_ranges: super::time_range_options(),
@@ -883,9 +925,11 @@ pub async fn preferences_post(
     if let Some(autocomplete) = value("autocomplete") {
         preferences.autocomplete = autocomplete;
     }
+    // Browsers omit unchecked boxes, so a marker says the group was shown.
+    let shown = |marker: &str| form.iter().any(|(name, _)| name == marker);
     if value("image_proxy").is_some() {
         preferences.image_proxy = true;
-    } else if form.iter().any(|(name, _)| name == "image_proxy_off") {
+    } else if shown(IMAGE_PROXY_SHOWN) {
         preferences.image_proxy = false;
     }
     if let Some(max_page) = value("max_page").and_then(|value| value.parse::<u32>().ok()) {
@@ -904,7 +948,7 @@ pub async fn preferences_post(
         .into_iter()
         .flat_map(|value| split_list(&value))
         .collect();
-    if !enabled_engines.is_empty() {
+    if !enabled_engines.is_empty() || shown(ENGINES_SHOWN) {
         preferences.disabled_engines = state
             .searcher
             .registry
@@ -919,7 +963,7 @@ pub async fn preferences_post(
         .into_iter()
         .flat_map(|value| split_list(&value))
         .collect();
-    if !selected_plugins.is_empty() {
+    if !selected_plugins.is_empty() || shown(PLUGINS_SHOWN) {
         preferences.disabled_plugins = state
             .searcher
             .plugins
@@ -1333,6 +1377,11 @@ pub async fn readyz(State(state): State<AppState>) -> Response {
         state.settings(),
         state.searcher.registry.len(),
         Some(state.searcher.has_open_index()),
+    )
+    .with_index_state(
+        state.settings(),
+        state.searcher.local_index.is_some(),
+        state.searcher.wiki_index.is_some(),
     );
     let status = if readiness.ready {
         StatusCode::OK
@@ -1459,7 +1508,7 @@ pub(super) fn limiter_response(
 /// in the body contract the request selected. HTML stays the default.
 fn format_error(state: &AppState, format: &str, status: StatusCode, message: &str) -> Response {
     match format {
-        "json" => (status, axum::Json(serde_json::json!({ "error": message }))).into_response(),
+        "json" => super::extract_api::error(status, message),
         "csv" | "rss" | "plain" => (
             status,
             [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
@@ -1627,6 +1676,7 @@ mod tests {
             engines: 1,
             local_index: false,
             reasons: Vec::new(),
+            degraded: Vec::new(),
         };
         let limiter = crate::web::limiter::LimiterStats {
             enabled: true,

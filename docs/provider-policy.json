@@ -222,7 +222,7 @@
       ],
       "access_scope": "documented_api_with_conditions",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "4e09e115e53da2211a524d0286da9ea4e6e2e84ebd1983545b052201309248d7",
+      "source_sha256": "2b3e9d412c6cbb3f70ff97ec0362468d71986c1ea984e3df4c8c69ce9e327aab",
       "authentication": "No credentials sent by this search adapter",
       "quota": "Endpoint limits can change; obey delay and rate-reduction responses",
       "retention_and_redistribution": "Content-license conditions apply to cached and republished text; generally CC BY-SA 4.0 with project and imported-content exceptions",
@@ -250,7 +250,7 @@
       ],
       "access_scope": "documented_api_with_conditions",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "4e09e115e53da2211a524d0286da9ea4e6e2e84ebd1983545b052201309248d7"
+      "source_sha256": "2b3e9d412c6cbb3f70ff97ec0362468d71986c1ea984e3df4c8c69ce9e327aab"
     },
     "wikipedia_any": {
       "request_url": "https://{language}.wikipedia.org/w/api.php (any-words variant)",
@@ -269,7 +269,7 @@
       ],
       "access_scope": "documented_api_with_conditions",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "4e09e115e53da2211a524d0286da9ea4e6e2e84ebd1983545b052201309248d7"
+      "source_sha256": "2b3e9d412c6cbb3f70ff97ec0362468d71986c1ea984e3df4c8c69ce9e327aab"
     },
     "wikidata": {
       "request_url": "https://www.wikidata.org/w/api.php",
@@ -523,11 +523,11 @@
         "大きなジョブ (100リクエスト超) は週末または米東部時間 21:00–05:00 に。APIキーで上限引き上げ可",
         "抄録・索引データが中心。全文の著作権は出版者に帰属",
         "NBK25497は2026-11-05時点で自動取得を拒否したため、NCBI公式のE-utilities文書サイト (eutilities.github.io) で指針を確認した",
-        "Implementation review: search_offline builds its own reqwest client, so host_spacing_overrides do not cover either E-utilities request. Keep disabled until migrated to shared transport and tool/email identification is configured."
+        "Implementation review: both E-utilities requests use an adapter-local shared transport spaced at 334 ms, so instance host_spacing_overrides do not cover them and tool/email identification is not sent. Keep disabled until both are configured."
       ],
       "access_scope": "documented_api_with_usage_guidelines",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "765fad53ce362df7195cb359b6f2c63900853f161693b708fcd77b44fca88ec0"
+      "source_sha256": "f59833fe222e0c78d4f1e71e3ea54e097550b70f4645d88ffb2327358d68a09b"
     },
     "open_meteo": {
       "request_url": "https://api.open-meteo.com/v1/forecast",

@@ -381,6 +381,25 @@ impl Cache {
         ResponseCache::key(method, url, body)
     }
 
+    /// Longest extra wait a caller behind a request lock may owe to the backend.
+    pub(crate) fn max_stall(&self) -> Duration {
+        match &self.backend {
+            CacheBackend::Memory(_) => Duration::ZERO,
+            // Two lookups and one write happen while the lock is held.
+            CacheBackend::Valkey(_) => CACHE_TIMEOUT * 3,
+        }
+    }
+
+    /// Total time lost so far to backend operations that failed.
+    pub(crate) fn stalled(&self) -> Duration {
+        match &self.backend {
+            CacheBackend::Memory(_) => Duration::ZERO,
+            CacheBackend::Valkey(cache) => {
+                Duration::from_micros(cache.stalled_micros.load(Ordering::Relaxed))
+            }
+        }
+    }
+
     pub async fn get(&self, key: &str) -> Option<CachedResponse> {
         match &self.backend {
             CacheBackend::Memory(cache) => cache.get(key),
@@ -434,6 +453,59 @@ impl Cache {
 /// shared with a namespaced instance.
 const VALKEY_KEY_PREFIX: &str = "rustxng:cache:";
 
+/// Longest wait for one backend exchange, connect included.
+///
+/// The cache is optional, so it gets its own budget instead of the caller's.
+const CACHE_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// Consecutive failures after which the backend is skipped.
+const BREAKER_THRESHOLD: u32 = 3;
+
+/// How long an open breaker skips the backend before probing it again.
+const BREAKER_COOLDOWN: Duration = Duration::from_secs(15);
+
+/// Keeps a dead backend from costing every request a timeout.
+#[derive(Default)]
+struct Breaker {
+    failures: u32,
+    retry_at: Option<Instant>,
+}
+
+impl Breaker {
+    fn is_open(&self, now: Instant) -> bool {
+        self.retry_at.is_some_and(|retry_at| now < retry_at)
+    }
+
+    /// Whether to contact the backend; after a cooldown only one probe passes.
+    fn admit(&mut self, now: Instant) -> bool {
+        if self.is_open(now) {
+            return false;
+        }
+        if self.retry_at.is_some() {
+            self.retry_at = Some(now + BREAKER_COOLDOWN);
+        }
+        true
+    }
+
+    fn record(&mut self, succeeded: bool, now: Instant) {
+        if succeeded {
+            *self = Self::default();
+            return;
+        }
+        self.failures = self.failures.saturating_add(1);
+        if self.failures >= BREAKER_THRESHOLD {
+            self.retry_at = Some(now + BREAKER_COOLDOWN);
+        }
+    }
+}
+
+/// Why a command produced no reply.
+enum CommandError {
+    /// The backend was not contacted: the breaker is open or it is busy.
+    Skipped,
+    Failed,
+}
+
 /// A cache stored in Valkey / Redis, like the upstream valkey cache backend.
 pub struct ValkeyCache {
     url: String,
@@ -442,6 +514,8 @@ pub struct ValkeyCache {
     hit: AtomicU64,
     miss: AtomicU64,
     error: AtomicU64,
+    breaker: Mutex<Breaker>,
+    stalled_micros: AtomicU64,
 }
 
 impl ValkeyCache {
@@ -453,24 +527,53 @@ impl ValkeyCache {
             hit: AtomicU64::new(0),
             miss: AtomicU64::new(0),
             error: AtomicU64::new(0),
+            breaker: Mutex::default(),
+            stalled_micros: AtomicU64::new(0),
         }
     }
 
-    async fn raw_command(&self, args: &[&str]) -> Result<ValkeyReply, String> {
-        let mut pooled = self.connection.lock().await;
-        // Cancellation must discard the connection.
-        let mut connection = match pooled.take() {
-            Some(connection) => connection,
-            None => ValkeyConnection::connect(&self.url).await?,
+    fn breaker(&self) -> std::sync::MutexGuard<'_, Breaker> {
+        self.breaker
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    async fn raw_command(&self, args: &[&str]) -> Result<ValkeyReply, CommandError> {
+        if self.breaker().is_open(Instant::now()) {
+            return Err(CommandError::Skipped);
+        }
+        // Waiting for the shared connection says nothing about backend health.
+        let Ok(mut pooled) = tokio::time::timeout(CACHE_TIMEOUT, self.connection.lock()).await
+        else {
+            return Err(CommandError::Skipped);
         };
-        let response = connection.command(args).await;
-        if response.is_ok() {
-            *pooled = Some(connection);
+        let started = Instant::now();
+        if !self.breaker().admit(started) {
+            return Err(CommandError::Skipped);
         }
-        response
+        let exchange = async {
+            // Cancellation must discard the connection.
+            let mut connection = match pooled.take() {
+                Some(connection) => connection,
+                None => ValkeyConnection::connect(&self.url).await?,
+            };
+            let response = connection.command(args).await?;
+            *pooled = Some(connection);
+            Ok::<_, String>(response)
+        };
+        let outcome = tokio::time::timeout(CACHE_TIMEOUT, exchange)
+            .await
+            .unwrap_or_else(|_| Err("cache: timed out".into()));
+        self.breaker().record(outcome.is_ok(), Instant::now());
+        outcome.map_err(|error| {
+            let lost = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+            self.stalled_micros.fetch_add(lost, Ordering::Relaxed);
+            tracing::debug!(%error, "cache command failed");
+            CommandError::Failed
+        })
     }
 
-    async fn command(&self, args: &[&str]) -> Result<Option<String>, String> {
+    async fn command(&self, args: &[&str]) -> Result<Option<String>, CommandError> {
         Ok(flatten_reply(self.raw_command(args).await?))
     }
 
@@ -499,8 +602,10 @@ impl ValkeyCache {
                 self.miss.fetch_add(1, Ordering::Relaxed);
                 None
             }
-            Err(_) => {
-                self.error.fetch_add(1, Ordering::Relaxed);
+            Err(failure) => {
+                if matches!(failure, CommandError::Failed) {
+                    self.error.fetch_add(1, Ordering::Relaxed);
+                }
                 self.miss.fetch_add(1, Ordering::Relaxed);
                 None
             }
@@ -514,11 +619,10 @@ impl ValkeyCache {
         };
         let ttl = self.ttl.as_secs().max(1).to_string();
         let key = Self::namespaced(key);
-        if self
-            .command(&["SET", &key, &payload, "EX", &ttl])
-            .await
-            .is_err()
-        {
+        if matches!(
+            self.command(&["SET", &key, &payload, "EX", &ttl]).await,
+            Err(CommandError::Failed)
+        ) {
             self.error.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -1045,10 +1149,43 @@ mod valkey_tests {
         server.await.unwrap();
     }
 
+    #[test]
+    fn the_breaker_opens_after_repeated_failures_and_probes_once() {
+        let start = Instant::now();
+        let mut breaker = Breaker::default();
+        for _ in 0..BREAKER_THRESHOLD - 1 {
+            breaker.record(false, start);
+        }
+        assert!(breaker.admit(start), "below the threshold");
+        breaker.record(false, start);
+        assert!(!breaker.admit(start));
+        let later = start + BREAKER_COOLDOWN;
+        assert!(breaker.admit(later), "one probe after the cooldown");
+        assert!(!breaker.admit(later), "only one probe at a time");
+        breaker.record(true, later);
+        assert!(breaker.admit(later));
+    }
+
     #[tokio::test]
-    async fn cache_reads_and_writes_respect_the_fetch_deadline() {
+    async fn a_dead_backend_is_skipped_after_repeated_timeouts() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("redis://{}", listener.local_addr().unwrap());
+        let cache = Cache::valkey(&url, Duration::from_secs(60));
+        for _ in 0..BREAKER_THRESHOLD {
+            assert!(cache.get("key").await.is_none());
+        }
+        let started = Instant::now();
+        for _ in 0..20 {
+            assert!(cache.get("key").await.is_none());
+        }
+        assert!(started.elapsed() < CACHE_TIMEOUT);
+        assert_eq!(cache.stats().error, u64::from(BREAKER_THRESHOLD));
+    }
+
+    #[tokio::test]
+    async fn a_hung_cache_never_spends_the_fetch_budget() {
         use crate::engine::EngineRequest;
-        use crate::network::{Network, NetworkError};
+        use crate::network::Network;
         use axum::{Router, routing::get};
 
         let http = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1066,7 +1203,6 @@ mod valkey_tests {
         engine.base_url = Some(url.clone());
         settings.engines = vec![engine];
         let network = Network::from_settings(&settings).unwrap();
-        let mut outcomes = Vec::new();
         for stall_write in [false, true] {
             let redis = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let cache = Cache::valkey(
@@ -1078,9 +1214,7 @@ mod valkey_tests {
                 let mut stream = tokio::io::BufReader::new(stream);
                 assert_eq!(read_command(&mut stream).await[0], "GET");
                 if stall_write {
-                    // GET (fast path), GET (under the request lock) and GET
-                    // (stale lookup) all miss before the origin response is
-                    // written back with SET.
+                    // Three lookups miss before the response is written back.
                     for _ in 0..2 {
                         stream.get_mut().write_all(b"$-1\r\n").await.unwrap();
                         assert_eq!(read_command(&mut stream).await[0], "GET");
@@ -1090,6 +1224,7 @@ mod valkey_tests {
                 }
                 std::future::pending::<()>().await;
             });
+            // The fetch budget is shorter than one cache timeout.
             let response = tokio::time::timeout(
                 Duration::from_secs(2),
                 network.fetch(
@@ -1100,21 +1235,14 @@ mod valkey_tests {
                 ),
             )
             .await;
-            outcomes.push((stall_write, response));
             server.abort();
+            assert_eq!(
+                response.unwrap().unwrap().text(),
+                "fresh response",
+                "stall_write={stall_write}"
+            );
         }
         http_server.abort();
-        assert!(
-            outcomes.iter().all(|(_, response)| response.is_ok()),
-            "cache exceeded request budget: {outcomes:?}"
-        );
-        for (stall_write, response) in outcomes {
-            if stall_write {
-                assert_eq!(response.unwrap().unwrap().text(), "fresh response");
-            } else {
-                assert!(matches!(response.unwrap(), Err(NetworkError::Timeout)));
-            }
-        }
     }
 
     #[test]

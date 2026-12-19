@@ -9,7 +9,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::stream::{FuturesUnordered, StreamExt};
-use scraper::Html;
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 use url::Url;
@@ -925,7 +924,7 @@ async fn read_page(
                 max_chars,
             )
         })
-        .await;
+        .await?;
         // Like /scrape, follow one `<meta http-equiv=refresh>` hop.
         if let Some(target) = refresh
             && !refreshed
@@ -950,8 +949,8 @@ fn dissect(
     x_robots_tag: Option<&str>,
     last_modified: Option<String>,
     max_chars: usize,
-) -> (PageRead, Option<String>) {
-    let document = Html::parse_document(body);
+) -> Result<(PageRead, Option<String>), String> {
+    let document = crate::content::parse_html(body)?;
     let base = crate::content::document_base(&document, &url);
     let mut directives = crate::crawl::meta_directives(&document, crate::crawl::WEB_AGENT);
     if let Some(value) = x_robots_tag {
@@ -988,7 +987,7 @@ fn dissect(
         links,
         url: Some(url),
     };
-    (page, refresh)
+    Ok((page, refresh))
 }
 
 #[cfg(test)]
@@ -1185,7 +1184,9 @@ mod tests {
                 "<html><head>{head}</head><body><main><p>Text</p>\
                  <a href='/next'>next</a></main></body></html>"
             );
-            dissect(&body, "https://a.test/".into(), None, None, 100).0
+            dissect(&body, "https://a.test/".into(), None, None, 100)
+                .unwrap()
+                .0
         };
         assert_eq!(page("").links, ["https://a.test/next"]);
         let nofollow = page("<meta name='robots' content='nofollow'>");

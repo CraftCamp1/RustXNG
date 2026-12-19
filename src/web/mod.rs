@@ -26,6 +26,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
 use serde::Serialize;
+use tokio::sync::watch;
 
 use crate::aggregator::Searcher;
 use crate::results::SearchResult;
@@ -39,6 +40,8 @@ pub struct AppState {
     pub base_url: Option<String>,
     /// Bot detection / rate limiter (\`server.limiter\`).
     pub limiter: Arc<limiter::Limiter>,
+    /// Turns true when the server starts to stop, so open streams can finish.
+    pub shutdown: watch::Receiver<bool>,
 }
 
 impl AppState {
@@ -49,7 +52,15 @@ impl AppState {
             searcher: Arc::new(searcher),
             base_url: None,
             limiter,
+            // Without a sender the signal never fires.
+            shutdown: watch::channel(false).1,
         }
+    }
+
+    /// Ends research and MCP streams once `shutdown` turns true.
+    pub fn with_shutdown(mut self, shutdown: watch::Receiver<bool>) -> Self {
+        self.shutdown = shutdown;
+        self
     }
 
     pub fn settings(&self) -> &Settings {
@@ -57,9 +68,10 @@ impl AppState {
     }
 
     pub fn base_url(&self) -> String {
-        self.base_url
-            .clone()
-            .unwrap_or_else(|| self.settings().base_url())
+        match &self.base_url {
+            Some(base) => base.trim_end_matches('/').to_string(),
+            None => self.settings().base_url(),
+        }
     }
 }
 
@@ -146,6 +158,24 @@ pub fn router(state: AppState) -> Router {
     }
 }
 
+/// Whether the `Accept` header names JSON with a non-zero quality.
+fn accepts_json(headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|item| {
+            let mut parts = item.split(';').map(str::trim);
+            parts
+                .next()
+                .is_some_and(|range| range.eq_ignore_ascii_case("application/json"))
+                && !parts
+                    .filter_map(|part| part.strip_prefix("q="))
+                    .any(|quality| quality.parse() == Ok(0.0_f32))
+        })
+}
+
 /// Rewrite axum own rejections in the format the caller asked for.
 async fn format_extractor_errors(
     request: axum::extract::Request,
@@ -158,9 +188,10 @@ async fn format_extractor_errors(
     let wants_json =
         url::form_urlencoded::parse(request.uri().query().unwrap_or_default().as_bytes())
             .any(|(name, value)| name == "format" && value == "json")
+            || accepts_json(request.headers())
             || matches!(
                 request.uri().path(),
-                "/scrape" | "/crawl" | "/map" | "/extract" | "/research"
+                "/scrape" | "/crawl" | "/map" | "/extract" | "/research" | "/autocompleter"
             );
     let response = next.run(request).await;
     if !wants_json {
@@ -314,6 +345,8 @@ pub struct IndexTemplate {
     pub instance_name: String,
     pub version: String,
     pub query: String,
+    /// Source mode the request named; empty when it named none.
+    pub mode: String,
     pub categories: Vec<CategoryView>,
     pub engines: Vec<EngineView>,
     pub method: String,
@@ -370,6 +403,8 @@ pub struct ResultsTemplate {
     pub instance_name: String,
     pub version: String,
     pub query: String,
+    /// Source mode the request named; empty when it named none.
+    pub mode: String,
     pub results: Vec<ResultView>,
     pub answers: Vec<String>,
     pub corrections: Vec<String>,

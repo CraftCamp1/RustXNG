@@ -40,13 +40,13 @@
 
 {% if has_corrections %}
 <section class="correction"><p>Did you mean
-{% for correction in corrections %}<a href="/search?q={{ correction|urlencode_strict }}">{{ correction }}</a> {% endfor %}
+{% for correction in corrections %}<a href="/search?q={{ correction|urlencode_strict }}{% if mode != "" %}&amp;mode={{ mode|urlencode_strict }}{% endif %}">{{ correction }}</a> {% endfor %}
 ?</p></section>
 {% endif %}
 
 {% if has_suggestions %}
 <section class="correction"><p>Suggestions:
-{% for suggestion in suggestions %}<a href="/search?q={{ suggestion|urlencode_strict }}">{{ suggestion }}</a> {% endfor %}
+{% for suggestion in suggestions %}<a href="/search?q={{ suggestion|urlencode_strict }}{% if mode != "" %}&amp;mode={{ mode|urlencode_strict }}{% endif %}">{{ suggestion }}</a> {% endfor %}
 </p></section>
 {% endif %}
 

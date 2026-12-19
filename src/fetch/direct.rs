@@ -968,18 +968,18 @@ impl PageReader {
                 }
                 tokio::task::spawn_blocking(move || {
                     if html_media_type.is_some() {
-                        let document = scraper::Html::parse_document(&content);
+                        let document = crate::content::parse_html(&content)?;
                         let text = crate::content::main_text_limited(&document, max_chars);
                         let truncated = text.chars().count() > max_chars;
-                        (text, truncated)
+                        Ok::<_, String>((text, truncated))
                     } else {
                         let document =
                             crate::content::render_document(&media_type, &content, max_chars);
-                        (document.markdown, document.truncated)
+                        Ok((document.markdown, document.truncated))
                     }
                 })
                 .await
-                .map_err(|error| error.to_string())?
+                .map_err(|error| error.to_string())??
             }
             PageBody::Pdf { bytes, .. } => {
                 let text = super::pdf::extract(bytes, max_chars).await?;

@@ -4,12 +4,31 @@ use std::io::Write as _;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
+use axum::extract::ConnectInfo;
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use hyper_util::server::conn::auto;
+use hyper_util::service::TowerToHyperService;
 use rustxng::aggregator::Searcher;
 use rustxng::settings::{Profile, Settings};
 use rustxng::version::version_string;
 use rustxng::web::{self, AppState};
+use tokio::sync::{Semaphore, watch};
+
+/// Time a client has to send a complete request head, idle keep-alive included.
+const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Connections served at once; further ones wait in the listen backlog.
+const MAX_CONNECTIONS: u32 = 1024;
+
+/// Slack past `shutdown_grace` before the process is ended outright.
+const HARD_EXIT_MARGIN: Duration = Duration::from_secs(2);
+
+/// Time the runtime waits for blocking tasks once the server has stopped.
+const RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 
 const HELP: &str = "rustxng - a Rust rewrite of the SearXNG metasearch engine
 
@@ -25,7 +44,9 @@ OPTIONS:
                              full      standard + search engines whose terms
                                        forbid automated access (private use only;
                                        read their terms first)
-                             clean     documented public APIs and own crawl only
+                             clean     local indexes only, no external search;
+                                       build them first (--check-config shows
+                                       `ready` in its JSON)
     -c, --config <FILE>    Settings file laid over the profile
                            (default: $SEARXNG_SETTINGS_PATH)
     -b, --bind <ADDRESS>   Address to listen on (default: server.bind_address)
@@ -165,8 +186,24 @@ fn init_tracing(debug: bool) {
         .init();
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("error: could not start the runtime: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let code = runtime.block_on(run());
+    // Dropping the runtime would wait for stuck blocking tasks indefinitely.
+    runtime.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
+    code
+}
+
+async fn run() -> ExitCode {
     let args = match parse_args() {
         Ok(Some(args)) => args,
         Ok(None) => return ExitCode::SUCCESS,
@@ -194,16 +231,24 @@ async fn main() -> ExitCode {
         eprintln!("error: --check-engines does not open a socket; drop --bind/--port");
         return ExitCode::from(2);
     }
+    if args.check_config && args.update.is_some() {
+        eprintln!("error: --check-config cannot be combined with an update action");
+        return ExitCode::from(2);
+    }
     if !args.check_engines && (args.query.is_some() || args.timeout.is_some() || args.json) {
         eprintln!("error: --query, --timeout and --json need --check-engines");
         return ExitCode::from(2);
     }
-    if let Some(timeout) = args.timeout {
-        if !timeout.is_finite() || timeout <= 0.0 {
-            eprintln!("error: --timeout needs a positive number of seconds");
-            return ExitCode::from(2);
-        }
-    }
+    let probe_timeout = match args.timeout {
+        None => rustxng::probe::DEFAULT_TIMEOUT,
+        Some(seconds) => match rustxng::settings::timeout_from_secs(seconds) {
+            Some(timeout) if !timeout.is_zero() => timeout,
+            _ => {
+                eprintln!("error: --timeout needs a positive number of seconds, at most one year");
+                return ExitCode::from(2);
+            }
+        },
+    };
     if let Some(install) = args.update {
         init_tracing(false);
         return match rustxng::update::run(install).await {
@@ -236,9 +281,8 @@ async fn main() -> ExitCode {
         }
     };
     init_tracing(settings.general.debug);
-    // A probe never listens, so it must not fail on an unusable listener
-    // address: the health of the engines is what it reports.
-    let address = if args.check_engines {
+    // Probes and stdio MCP never listen, so an unusable address must not stop them.
+    let address = if args.check_engines || args.mcp {
         None
     } else {
         match apply_listener(&mut settings, args.bind, args.port) {
@@ -267,10 +311,7 @@ async fn main() -> ExitCode {
             query: args
                 .query
                 .unwrap_or_else(|| rustxng::probe::DEFAULT_QUERY.to_string()),
-            timeout: std::time::Duration::from_secs_f64(
-                args.timeout
-                    .unwrap_or(rustxng::probe::DEFAULT_TIMEOUT.as_secs_f64()),
-            ),
+            timeout: probe_timeout,
             concurrency: rustxng::probe::DEFAULT_CONCURRENCY,
         };
         let summary = rustxng::probe::run(&searcher, &options).await;
@@ -295,6 +336,11 @@ async fn main() -> ExitCode {
             &searcher.settings,
             searcher.registry.len(),
             Some(index_open),
+        )
+        .with_index_state(
+            &searcher.settings,
+            searcher.local_index.is_some(),
+            searcher.wiki_index.is_some(),
         );
         // No search has run yet, so only the circuit policy can be reported
         // here. The live per-engine phases are on `/stats` and `/metrics`.
@@ -306,6 +352,7 @@ async fn main() -> ExitCode {
             "engines": readiness.engines,
             "local_index": readiness.local_index,
             "reasons": readiness.reasons,
+            "degraded": readiness.degraded,
             "warnings": warnings,
             "circuit": {
                 "enabled": circuit.enabled,
@@ -336,12 +383,33 @@ async fn main() -> ExitCode {
         version_string()
     );
 
-    let shutdown_grace = settings_shutdown_grace(&searcher);
-    let state = AppState::new(searcher);
+    let shutdown_grace = searcher.settings.server.shutdown_grace();
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let mut state = AppState::new(searcher).with_shutdown(stop_rx.clone());
+
+    let address = address.expect("the listen address is resolved before serving");
+    let listener = match tokio::net::TcpListener::bind(address).await {
+        Ok(listener) => listener,
+        Err(error) => {
+            eprintln!("error: could not listen on {address}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let local = listener.local_addr().unwrap_or(address);
+    // `--port 0` picks a port, which generated links have to name.
+    if address.port() == 0 && state.settings().server.base_url.is_none() {
+        let mut settings = state.settings().clone();
+        settings.server.port = local.port();
+        state.base_url = Some(settings.base_url());
+    }
+
     // Track the last request so an idle sidecar can exit on its own.
     let idle_seconds = idle_timeout_seconds(&state);
-    let activity = std::sync::Arc::new(AtomicU64::new(unix_now()));
+    let activity = Arc::new(AtomicU64::new(unix_now()));
     let touched = activity.clone();
+    // Handlers are installed before the address is announced, so no signal is lost.
+    let signals = StopSignals::install();
+    reload_indexes_on_hangup(state.searcher.clone());
     let app = web::router(state)
         .layer(tower_http::trace::TraceLayer::new_for_http())
         .layer(axum::middleware::from_fn(
@@ -353,64 +421,131 @@ async fn main() -> ExitCode {
                 }
             },
         ));
+    tracing::info!("listening on http://{local}");
 
-    let address = address.expect("the listen address is resolved outside --check-engines");
-    let listener = match tokio::net::TcpListener::bind(address).await {
-        Ok(listener) => listener,
-        Err(error) => {
-            eprintln!("error: could not listen on {address}: {error}");
-            return ExitCode::FAILURE;
+    tokio::spawn(async move {
+        shutdown_reason(signals, activity, idle_seconds).await;
+        let _ = stop_tx.send(true);
+        // A thread outlives a wedged runtime, so the process always ends.
+        std::thread::spawn(move || {
+            std::thread::sleep(shutdown_grace + HARD_EXIT_MARGIN);
+            eprintln!("shutdown did not finish in time; exiting");
+            std::process::exit(0);
+        });
+    });
+    serve(listener, app, stop_rx, shutdown_grace).await;
+    ExitCode::SUCCESS
+}
+
+/// Serves HTTP/1 until stopped, then drains connections for at most `grace`.
+async fn serve(
+    listener: tokio::net::TcpListener,
+    app: axum::Router,
+    stop: watch::Receiver<bool>,
+    grace: Duration,
+) {
+    let mut builder = auto::Builder::new(TokioExecutor::new()).http1_only();
+    builder
+        .http1()
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER_READ_TIMEOUT);
+    let builder = Arc::new(builder);
+    let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS as usize));
+    let accept = async {
+        loop {
+            let Ok(slot) = slots.clone().acquire_owned().await else {
+                return;
+            };
+            let (stream, peer) = match listener.accept().await {
+                Ok(accepted) => accepted,
+                Err(error) => {
+                    accept_failed(error).await;
+                    continue;
+                }
+            };
+            let service =
+                TowerToHyperService::new(app.clone().layer(axum::Extension(ConnectInfo(peer))));
+            let builder = builder.clone();
+            let mut stop = stop.clone();
+            tokio::spawn(async move {
+                let _slot = slot;
+                let connection = builder.serve_connection(TokioIo::new(stream), service);
+                tokio::pin!(connection);
+                let result = tokio::select! {
+                    result = connection.as_mut() => result,
+                    () = stop_requested(&mut stop) => {
+                        connection.as_mut().graceful_shutdown();
+                        connection.await
+                    }
+                };
+                if let Err(error) = result {
+                    tracing::debug!(%error, "connection ended with an error");
+                }
+            });
         }
     };
-    tracing::info!("listening on http://{address}");
+    let mut stopped = stop.clone();
+    tokio::select! {
+        () = accept => {}
+        () = stop_requested(&mut stopped) => {}
+    }
+    drop(listener);
+    // Every slot free again means every connection has closed.
+    if tokio::time::timeout(grace, slots.acquire_many(MAX_CONNECTIONS))
+        .await
+        .is_err()
+    {
+        tracing::warn!(
+            ?grace,
+            "shutdown grace elapsed; stopping with requests still running"
+        );
+    }
+}
 
-    // Stop is decided once and shared: the server drains, and a watchdog ends
-    // the drain when shutdown_grace elapses so a container or service manager
-    // never has to kill the process. Dropping the runtime afterwards stops the
-    // remaining tasks and any renderer/PDF child (both spawn kill_on_drop).
-    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
-    tokio::spawn(async move {
-        shutdown_reason(activity, idle_seconds).await;
-        let _ = stop_tx.send(true);
-    });
-    let mut drain_rx = stop_rx.clone();
-    let graceful = async move {
-        while drain_rx.changed().await.is_ok() {
-            if *drain_rx.borrow() {
+async fn stop_requested(stop: &mut watch::Receiver<bool>) {
+    // A dropped sender means nothing can ask for a stop any more, so stop too.
+    let _ = stop.wait_for(|stop| *stop).await;
+}
+
+async fn accept_failed(error: std::io::Error) {
+    use std::io::ErrorKind;
+    if matches!(
+        error.kind(),
+        ErrorKind::ConnectionRefused | ErrorKind::ConnectionAborted | ErrorKind::ConnectionReset
+    ) {
+        return;
+    }
+    // Typically descriptor exhaustion: retrying at once would spin.
+    tracing::error!(%error, "could not accept a connection");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+}
+
+/// Reopens the local indexes on every SIGHUP.
+fn reload_indexes_on_hangup(searcher: Arc<Searcher>) {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut hangup = match signal(SignalKind::hangup()) {
+            Ok(hangup) => hangup,
+            Err(error) => {
+                tracing::warn!(%error, "cannot watch SIGHUP, indexes reload only on restart");
                 return;
             }
-        }
-        std::future::pending::<()>().await;
-    };
-    let mut watchdog_rx = stop_rx.clone();
-    let watchdog = async move {
-        while watchdog_rx.changed().await.is_ok() {
-            if *watchdog_rx.borrow() {
-                break;
+        };
+        tokio::spawn(async move {
+            while hangup.recv().await.is_some() {
+                let reloading = searcher.clone();
+                match tokio::task::spawn_blocking(move || reloading.reload_local_indexes()).await {
+                    Ok(()) => {
+                        tracing::info!(open = searcher.has_open_index(), "local indexes reloaded")
+                    }
+                    Err(error) => tracing::warn!(%error, "local index reload failed"),
+                }
             }
-        }
-        tokio::time::sleep(shutdown_grace).await;
-    };
-    let serve = axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(graceful);
-    tokio::select! {
-        result = serve => {
-            if let Err(error) = result {
-                eprintln!("error: server failed: {error}");
-                return ExitCode::FAILURE;
-            }
-        }
-        () = watchdog => {
-            tracing::warn!(
-                grace = ?shutdown_grace,
-                "shutdown grace elapsed; stopping with requests still running"
-            );
-        }
+        });
     }
-    ExitCode::SUCCESS
+    #[cfg(not(unix))]
+    drop(searcher);
 }
 
 /// Apply the `--bind`/`--port` overrides to `settings.server` and return the
@@ -439,10 +574,6 @@ fn apply_listener(
         .map_err(|error| format!("invalid listen address {bind}:{port}: {error}"))
 }
 
-fn settings_shutdown_grace(searcher: &Searcher) -> std::time::Duration {
-    searcher.settings.server.shutdown_grace()
-}
-
 /// Seconds since the epoch.
 fn unix_now() -> u64 {
     std::time::SystemTime::now()
@@ -462,16 +593,16 @@ fn idle_timeout_seconds(state: &AppState) -> u64 {
 }
 
 /// Resolve when the process should stop: a signal, or an idle timeout.
-async fn shutdown_reason(activity: std::sync::Arc<AtomicU64>, idle_seconds: u64) {
+async fn shutdown_reason(signals: StopSignals, activity: Arc<AtomicU64>, idle_seconds: u64) {
     if idle_seconds == 0 {
-        shutdown_signal().await;
+        signals.received().await;
         return;
     }
     tokio::select! {
-        () = shutdown_signal() => {}
+        () = signals.received() => {}
         () = async {
             loop {
-                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                tokio::time::sleep(Duration::from_secs(5)).await;
                 let idle = unix_now().saturating_sub(activity.load(Ordering::Relaxed));
                 if idle >= idle_seconds {
                     tracing::info!(idle, "idle timeout reached, shutting down");
@@ -482,33 +613,61 @@ async fn shutdown_reason(activity: std::sync::Arc<AtomicU64>, idle_seconds: u64)
     }
 }
 
-/// Resolve on SIGINT (Ctrl-C) or, on Unix, SIGTERM.
+/// SIGINT (Ctrl-C) and, on Unix, SIGTERM.
 ///
 /// Containers and service managers send SIGTERM: without watching it, `docker
 /// stop` or `systemctl stop` would kill the process after the grace period
 /// instead of letting in-flight requests finish.
-async fn shutdown_signal() {
+struct StopSignals {
     #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        match signal(SignalKind::terminate()) {
-            Ok(mut terminate) => {
-                tokio::select! {
-                    _ = terminate.recv() => {}
-                    _ = tokio::signal::ctrl_c() => {}
-                }
-            }
-            Err(error) => {
-                tracing::warn!(%error, "cannot watch SIGTERM, only Ctrl-C is handled");
-                let _ = tokio::signal::ctrl_c().await;
+    terminate: Option<tokio::signal::unix::Signal>,
+    #[cfg(unix)]
+    interrupt: Option<tokio::signal::unix::Signal>,
+}
+
+impl StopSignals {
+    /// Registers the handlers now rather than at first poll.
+    fn install() -> Self {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            let watch = |kind| {
+                signal(kind)
+                    .inspect_err(|error| tracing::warn!(%error, "cannot watch a stop signal"))
+                    .ok()
+            };
+            Self {
+                terminate: watch(SignalKind::terminate()),
+                interrupt: watch(SignalKind::interrupt()),
             }
         }
+        #[cfg(not(unix))]
+        Self {}
     }
-    #[cfg(not(unix))]
-    {
-        let _ = tokio::signal::ctrl_c().await;
+
+    async fn received(self) {
+        #[cfg(unix)]
+        {
+            async fn next(signal: Option<tokio::signal::unix::Signal>) {
+                match signal {
+                    Some(mut signal) => {
+                        signal.recv().await;
+                    }
+                    // An unwatched signal keeps its default action.
+                    None => std::future::pending().await,
+                }
+            }
+            tokio::select! {
+                () = next(self.terminate) => {}
+                () = next(self.interrupt) => {}
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+        tracing::info!("shutting down");
     }
-    tracing::info!("shutting down");
 }
 
 /// A one-time startup notice for the selected profile. `None` means no extra
@@ -570,7 +729,8 @@ mod tests {
         let address = apply_listener(&mut settings, Some("0.0.0.0".into()), Some(9000)).unwrap();
         assert_eq!(address, "0.0.0.0:9000".parse::<SocketAddr>().unwrap());
         assert_eq!(settings.server.base_url.as_deref(), Some(public));
-        assert_eq!(settings.base_url(), public);
+        // Links append their own slash.
+        assert_eq!(settings.base_url(), public.trim_end_matches('/'));
     }
 
     #[test]

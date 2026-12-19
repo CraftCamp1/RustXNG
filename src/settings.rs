@@ -17,6 +17,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::locales;
 
+/// Largest configurable timeout, one year; far larger values overflow clocks.
+pub const MAX_TIMEOUT_SECONDS: u64 = 365 * 24 * 60 * 60;
+
+/// Converts configured seconds, rejecting negative, non-finite and huge values.
+pub fn timeout_from_secs(seconds: f64) -> Option<std::time::Duration> {
+    std::time::Duration::try_from_secs_f64(seconds)
+        .ok()
+        .filter(|duration| *duration <= std::time::Duration::from_secs(MAX_TIMEOUT_SECONDS))
+}
+
 /// Default seconds the server drains in-flight requests after a stop signal.
 fn default_shutdown_grace() -> u64 {
     10
@@ -1345,6 +1355,11 @@ impl Settings {
                 engine.name
             )));
         }
+        if self.server.shutdown_grace > MAX_TIMEOUT_SECONDS {
+            return Err(SettingsError::Validation(format!(
+                "server.shutdown_grace must be at most {MAX_TIMEOUT_SECONDS} seconds"
+            )));
+        }
         if self.server.port == 0 {
             return Err(SettingsError::Validation(
                 "server.port must not be 0".into(),
@@ -1375,34 +1390,32 @@ impl Settings {
                 "search.safe_search must be 0, 1 or 2".into(),
             ));
         }
-        if !self.fetch.timeout.is_finite()
-            || self.fetch.timeout <= 0.0
-            || std::time::Duration::try_from_secs_f64(self.fetch.timeout).is_err()
-        {
+        if self.fetch.timeout <= 0.0 || timeout_from_secs(self.fetch.timeout).is_none() {
             return Err(SettingsError::Validation(
                 "fetch.timeout must be a finite positive duration".into(),
             ));
         }
-        if !self.search.timeout_limit.is_finite()
-            || self.search.timeout_limit <= 0.0
-            || std::time::Duration::try_from_secs_f64(self.search.timeout_limit).is_err()
+        if self.search.timeout_limit <= 0.0
+            || timeout_from_secs(self.search.timeout_limit).is_none()
         {
             return Err(SettingsError::Validation(
                 "search.timeout_limit must be a finite positive duration".into(),
             ));
         }
-        if !self.search.early_stop_grace.is_finite()
-            || self.search.early_stop_grace < 0.0
-            || std::time::Duration::try_from_secs_f64(self.search.early_stop_grace).is_err()
-        {
+        if timeout_from_secs(self.search.early_stop_grace).is_none() {
             return Err(SettingsError::Validation(
                 "search.early_stop_grace must be a finite non-negative duration".into(),
             ));
         }
-        if self.outgoing.request_timeout <= 0.0 || self.outgoing.max_request_timeout <= 0.0 {
-            return Err(SettingsError::Validation(
-                "outgoing timeouts must be positive".into(),
-            ));
+        for seconds in [
+            self.outgoing.request_timeout,
+            self.outgoing.max_request_timeout,
+        ] {
+            if seconds <= 0.0 || timeout_from_secs(seconds).is_none() {
+                return Err(SettingsError::Validation(
+                    "outgoing timeouts must be positive finite durations".into(),
+                ));
+            }
         }
         if self.outgoing.max_request_timeout < self.outgoing.request_timeout {
             return Err(SettingsError::Validation(
@@ -1434,6 +1447,15 @@ impl Settings {
             if engine.engine.trim().is_empty() {
                 return Err(SettingsError::Validation(format!(
                     "engine {:?} needs an engine type",
+                    engine.name
+                )));
+            }
+            // Zero and negative values are clamped when the engine is built.
+            if let Some(seconds) = engine.timeout
+                && (!seconds.is_finite() || seconds > MAX_TIMEOUT_SECONDS as f64)
+            {
+                return Err(SettingsError::Validation(format!(
+                    "engine {:?}: timeout must be a finite duration in seconds",
                     engine.name
                 )));
             }
@@ -1560,6 +1582,11 @@ impl Settings {
                     "search.suspended_times.{reason} must be at most {MAX_SUSPENSION_SECONDS} seconds"
                 )));
             }
+        }
+        if self.search.max_ban_time_on_fail > MAX_SUSPENSION_SECONDS {
+            return Err(SettingsError::Validation(format!(
+                "search.max_ban_time_on_fail must be at most {MAX_SUSPENSION_SECONDS} seconds"
+            )));
         }
         if self.search.empty_result_cooldown > MAX_SUSPENSION_SECONDS {
             return Err(SettingsError::Validation(format!(
@@ -1806,16 +1833,17 @@ impl Settings {
         self.search.languages.clone()
     }
 
-    /// The base URL used for absolute links in feeds/opensearch.
+    /// The base URL of absolute links, without a trailing slash.
     pub fn base_url(&self) -> String {
-        self.server.base_url.clone().unwrap_or_else(|| {
+        let base = self.server.base_url.clone().unwrap_or_else(|| {
             let host = if self.server.bind_address == "0.0.0.0" {
                 "localhost"
             } else {
                 self.server.bind_address.as_str()
             };
             format!("http://{host}:{}", self.server.port)
-        })
+        });
+        base.trim_end_matches('/').to_string()
     }
 }
 
