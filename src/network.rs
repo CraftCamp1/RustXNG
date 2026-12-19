@@ -810,7 +810,7 @@ impl Network {
                                 status: response.status,
                                 final_url: response.final_url.clone(),
                                 headers: std::sync::Arc::new(response.headers.clone()),
-                                body: std::sync::Arc::new(response.body.clone()),
+                                body: std::sync::Arc::clone(&response.body),
                                 etag: validator(&response.headers, "etag"),
                                 last_modified: validator(&response.headers, "last-modified"),
                             };
@@ -956,7 +956,7 @@ impl Network {
                 status,
                 final_url,
                 headers,
-                body,
+                body: std::sync::Arc::new(body),
             })
         };
 
@@ -975,7 +975,7 @@ fn cached_response(cached: CachedResponse) -> EngineResponse {
         // entry was evicted; otherwise this is the one owned copy a hit pays.
         headers: std::sync::Arc::try_unwrap(cached.headers)
             .unwrap_or_else(|shared| (*shared).clone()),
-        body: cached.body.as_ref().clone(),
+        body: cached.body,
     }
 }
 
@@ -2202,7 +2202,7 @@ mod tests {
             .unwrap();
         assert_eq!(response.status, 200);
         assert_eq!(response.header("content-type"), Some("image/png"));
-        assert_eq!(response.body, [b'x'; 32]);
+        assert_eq!(response.body.as_slice(), [b'x'; 32]);
         let error = network
             .fetch_image(
                 EngineRequest::get(format!("http://example.com:{}/compressed", address.port())),
@@ -2550,5 +2550,51 @@ mod tests {
     /// The redirect rule with no proxy and no configured engine hosts.
     fn allowed_by_default(previous: Option<&reqwest::Url>, target: &reqwest::Url) -> bool {
         redirect_allowed(previous, target, false, &std::collections::BTreeSet::new())
+    }
+
+    #[tokio::test]
+    async fn cached_response_reuses_body_allocation_via_arc() {
+        use axum::Router;
+        use std::sync::Arc;
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let requests = Arc::clone(&calls);
+        let app = Router::new().fallback(move || {
+            requests.fetch_add(1, Ordering::Relaxed);
+            async { "shared-response-body" }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let network = network_for_test_engine(&url);
+        let cache = Cache::memory(Duration::from_secs(60), 1024 * 1024);
+
+        let first = network
+            .fetch(
+                EngineRequest::get(&url),
+                Duration::from_secs(2),
+                Some(&cache),
+                None,
+            )
+            .await
+            .unwrap();
+        let second = network
+            .fetch(
+                EngineRequest::get(&url),
+                Duration::from_secs(2),
+                Some(&cache),
+                None,
+            )
+            .await
+            .unwrap();
+
+        server.abort();
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert_eq!(first.body.as_slice(), b"shared-response-body");
+        assert!(
+            Arc::ptr_eq(&first.body, &second.body),
+            "cache hits should share the Arc<Vec<u8>> body allocation without copying"
+        );
     }
 }

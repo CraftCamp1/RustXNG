@@ -101,7 +101,7 @@ pub struct EngineResponse {
     pub status: u16,
     pub final_url: String,
     pub headers: BTreeMap<String, String>,
-    pub body: Vec<u8>,
+    pub body: Arc<Vec<u8>>,
 }
 
 impl EngineResponse {
@@ -110,8 +110,13 @@ impl EngineResponse {
             status,
             final_url: final_url.into(),
             headers: BTreeMap::new(),
-            body,
+            body: Arc::new(body),
         }
+    }
+
+    /// Return the response body as an owned `Vec<u8>` without copying when unshared.
+    pub fn into_body_vec(self) -> Vec<u8> {
+        Arc::try_unwrap(self.body).unwrap_or_else(|shared| (*shared).clone())
     }
 
     /// The body as UTF-8 (lossy, like upstream's response text).

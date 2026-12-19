@@ -836,6 +836,47 @@ pub(crate) fn bounded_resp_length(header: &str, limit: usize) -> Result<usize, S
     Ok(length)
 }
 
+/// Encode a RESP array command from string arguments.
+pub(crate) fn encode_resp_command(args: &[&str]) -> String {
+    let mut request = format!("*{}\r\n", args.len());
+    for argument in args {
+        request.push_str(&format!("${}\r\n{}\r\n", argument.len(), argument));
+    }
+    request
+}
+
+/// Charge `cost` wire bytes against a reply budget, failing if exceeded.
+pub(crate) fn charge_resp_budget(
+    budget: &mut usize,
+    cost: usize,
+    label: &str,
+) -> Result<(), String> {
+    *budget = budget
+        .checked_sub(cost)
+        .ok_or_else(|| format!("{label}: reply larger than {MAX_REPLY_TOTAL} bytes"))?;
+    Ok(())
+}
+
+/// Validate one RESP header line, charge it against `budget`, and split its marker and payload.
+pub(crate) fn parse_resp_header_line<'a>(
+    line: &'a str,
+    budget: &mut usize,
+    label: &str,
+) -> Result<(char, &'a str), String> {
+    if line.is_empty() {
+        return Err(format!("{label}: connection closed"));
+    }
+    if !line.ends_with('\n') {
+        return Err(format!(
+            "{label}: header line longer than {MAX_LINE_LENGTH}"
+        ));
+    }
+    charge_resp_budget(budget, line.len(), label)?;
+    let mut chars = line.chars();
+    let marker = chars.next().unwrap_or(' ');
+    Ok((marker, chars.as_str().trim_end()))
+}
+
 /// A tiny RESP client over a Tokio stream.
 struct ValkeyConnection {
     reader: tokio::io::BufReader<tokio::net::tcp::OwnedReadHalf>,
@@ -878,10 +919,7 @@ impl ValkeyConnection {
     /// Run one command and return its raw reply.
     async fn command(&mut self, args: &[&str]) -> Result<ValkeyReply, String> {
         use tokio::io::AsyncWriteExt as _;
-        let mut request = format!("*{}\r\n", args.len());
-        for argument in args {
-            request.push_str(&format!("${}\r\n{}\r\n", argument.len(), argument));
-        }
+        let request = encode_resp_command(args);
         self.writer
             .write_all(request.as_bytes())
             .await
@@ -896,11 +934,7 @@ impl ValkeyConnection {
 
     /// Charge `cost` wire bytes against the current reply's budget.
     fn charge_reply(&mut self, cost: usize) -> Result<(), String> {
-        self.reply_budget = self
-            .reply_budget
-            .checked_sub(cost)
-            .ok_or_else(|| format!("cache: reply larger than {MAX_REPLY_TOTAL} bytes"))?;
-        Ok(())
+        charge_resp_budget(&mut self.reply_budget, cost, "cache")
     }
 
     fn read_reply(
@@ -922,16 +956,8 @@ impl ValkeyConnection {
             .read_line(&mut line)
             .await
             .map_err(|error| error.to_string())?;
-        if line.is_empty() {
-            return Err("cache: connection closed".into());
-        }
-        if !line.ends_with('\n') {
-            return Err(format!("cache: header line longer than {MAX_LINE_LENGTH}"));
-        }
-        self.charge_reply(line.len())?;
-        let mut chars = line.chars();
-        let marker = chars.next().unwrap_or(' ');
-        let rest = chars.as_str().trim_end().to_string();
+        let (marker, rest) = parse_resp_header_line(&line, &mut self.reply_budget, "cache")?;
+        let rest = rest.to_string();
         Ok(match marker {
             '+' => ValkeyReply::Simple(rest),
             '-' => return Err(format!("cache: {rest}")),
@@ -964,7 +990,7 @@ impl ValkeyConnection {
 }
 
 /// The byte length of one bulk reply, or `None` for the RESP nil bulk.
-fn resp_bulk_length(header: &str) -> Result<Option<usize>, String> {
+pub(crate) fn resp_bulk_length(header: &str) -> Result<Option<usize>, String> {
     if header.starts_with('-') {
         return Ok(None);
     }
@@ -972,7 +998,7 @@ fn resp_bulk_length(header: &str) -> Result<Option<usize>, String> {
 }
 
 /// The element count of one array reply header.
-fn resp_element_count(header: &str) -> Result<usize, String> {
+pub(crate) fn resp_element_count(header: &str) -> Result<usize, String> {
     // A negative count is the RESP nil array, which carries no elements.
     if header.starts_with('-') {
         return Ok(0);

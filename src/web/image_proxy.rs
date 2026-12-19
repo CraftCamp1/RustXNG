@@ -151,7 +151,11 @@ pub async fn handler(
     let Some(content_type) = image_content_type(response.header("content-type")) else {
         return (StatusCode::BAD_GATEWAY, "upstream did not return an image").into_response();
     };
-    image_response(content_type, "max-age=86400".to_string(), response.body)
+    image_response(
+        content_type,
+        "max-age=86400".to_string(),
+        response.into_body_vec(),
+    )
 }
 
 /// Content-Security-Policy for proxied third-party images.  An `<img>` ignores

@@ -9,7 +9,10 @@ use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::cache::{MAX_REPLY_DEPTH, bounded_resp_length};
+use crate::cache::{
+    MAX_LINE_LENGTH, MAX_REPLY_DEPTH, MAX_REPLY_TOTAL, charge_resp_budget, encode_resp_command,
+    parse_resp_header_line, resp_bulk_length, resp_element_count,
+};
 use crate::engine::{
     Engine, EngineDefaults, EngineError, EngineItem, EngineMeta, EngineRequest, EngineResponse,
 };
@@ -325,10 +328,7 @@ impl Connection {
                 "valkey: search deadline exceeded".into(),
             ));
         }
-        let mut request = format!("*{}\r\n", args.len());
-        for argument in args {
-            request.push_str(&format!("${}\r\n{}\r\n", argument.len(), argument));
-        }
+        let request = encode_resp_command(args);
         self.writer
             .write_all(request.as_bytes())
             .map_err(Self::io_error)?;
@@ -339,18 +339,8 @@ impl Connection {
     fn read_reply(&mut self) -> Result<Reply, EngineError> {
         // One reply never claims more wire bytes than the bulk ceiling in
         // total: per-item caps alone let `*N` ask for N separate max bulks.
-        let mut budget = crate::cache::MAX_REPLY_TOTAL;
+        let mut budget = MAX_REPLY_TOTAL;
         self.read_reply_bounded(0, &mut budget)
-    }
-
-    fn charge_reply(budget: &mut usize, cost: usize) -> Result<(), EngineError> {
-        *budget = budget.checked_sub(cost).ok_or_else(|| {
-            EngineError::Message(format!(
-                "valkey: reply larger than {} bytes",
-                crate::cache::MAX_REPLY_TOTAL
-            ))
-        })?;
-        Ok(())
     }
 
     fn read_reply_bounded(
@@ -364,32 +354,24 @@ impl Connection {
             )));
         }
         let mut line = String::new();
-        std::io::Read::take(&mut self.reader, crate::cache::MAX_LINE_LENGTH as u64)
+        std::io::Read::take(&mut self.reader, MAX_LINE_LENGTH as u64)
             .read_line(&mut line)
             .map_err(Self::io_error)?;
-        if line.is_empty() {
-            return Err(EngineError::Message("valkey: connection closed".into()));
-        }
-        if !line.ends_with('\n') {
-            return Err(EngineError::Message(format!(
-                "valkey: header line longer than {}",
-                crate::cache::MAX_LINE_LENGTH
-            )));
-        }
-        Self::charge_reply(budget, line.len())?;
-        let mut chars = line.chars();
-        let marker = chars.next().unwrap_or(' ');
-        let rest = chars.as_str().trim_end().to_string();
+        let (marker, rest) =
+            parse_resp_header_line(&line, budget, "valkey").map_err(EngineError::Message)?;
+        let rest = rest.to_string();
         Ok(match marker {
             '+' => Reply::Simple(rest),
             '-' => return Err(EngineError::Message(format!("valkey: {rest}"))),
             // Integers carry no value this engine reads; the line above already
             // consumed the reply.
             ':' => Reply::Nil,
-            '$' => match resp_bulk_length(&rest)? {
+            '$' => match resp_bulk_length(&rest)
+                .map_err(|error| EngineError::Message(format!("valkey: {error}")))?
+            {
                 None => Reply::Nil,
                 Some(length) => {
-                    Self::charge_reply(budget, length)?;
+                    charge_resp_budget(budget, length, "valkey").map_err(EngineError::Message)?;
                     let mut buffer = vec![0u8; length + 2];
                     self.reader
                         .read_exact(&mut buffer)
@@ -399,8 +381,9 @@ impl Connection {
                 }
             },
             '*' => {
-                let count = resp_element_count(&rest)?;
-                Self::charge_reply(budget, count)?;
+                let count = resp_element_count(&rest)
+                    .map_err(|error| EngineError::Message(format!("valkey: {error}")))?;
+                charge_resp_budget(budget, count, "valkey").map_err(EngineError::Message)?;
                 let mut items = Vec::new();
                 for _ in 0..count {
                     items.push(self.read_reply_bounded(depth + 1, budget)?);
@@ -410,28 +393,6 @@ impl Connection {
             _ => Reply::Nil,
         })
     }
-}
-
-/// The byte length of one bulk reply, or `None` for the RESP nil bulk.
-fn resp_bulk_length(header: &str) -> Result<Option<usize>, EngineError> {
-    if header.starts_with('-') {
-        return Ok(None);
-    }
-    bounded_resp_length(header, crate::cache::MAX_BULK_LENGTH)
-        .map(Some)
-        .map_err(|error| EngineError::Message(format!("valkey: {error}")))
-}
-
-/// The element count of one array reply header.
-fn resp_element_count(header: &str) -> Result<usize, EngineError> {
-    // A negative count is the RESP nil array, which carries no elements.
-    if header.starts_with('-') {
-        return Ok(0);
-    }
-    // One element is at least three bytes on the wire, so the bulk limit also
-    // caps how many elements a reply may claim.
-    bounded_resp_length(header, crate::cache::MAX_BULK_LENGTH / 3)
-        .map_err(|error| EngineError::Message(format!("valkey: {error}")))
 }
 
 #[cfg(test)]

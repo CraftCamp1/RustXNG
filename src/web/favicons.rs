@@ -151,7 +151,7 @@ async fn fetch_favicon(state: &AppState, url: &str) -> Option<(String, Vec<u8>)>
         return None;
     }
     let content_type = image_content_type(response.header("content-type"))?;
-    Some((content_type, response.body))
+    Some((content_type, response.into_body_vec()))
 }
 
 #[cfg(test)]
