@@ -663,6 +663,33 @@ pub fn unwrap_url_parameter(link: &str) -> String {
     }
 }
 
+/// Case-sensitive `http://` / `https://` prefix check, as upstream engines do.
+pub fn is_http_url(url: &str) -> bool {
+    url.starts_with("http://") || url.starts_with("https://")
+}
+
+/// Upstream's `humanize_bytes` (base 1024, two decimals).
+pub fn humanize_bytes(mut size: f64) -> String {
+    const SUFFIX: [&str; 5] = ["B ", "KB", "MB", "GB", "TB"];
+    let mut position = 0usize;
+    while size > 1024.0 && position < SUFFIX.len() - 1 {
+        position += 1;
+        size /= 1024.0;
+    }
+    format!("{size:.2} {}", SUFFIX[position])
+}
+
+/// Lowercase hex encoding of `bytes`.
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(DIGITS[(byte >> 4) as usize] as char);
+        out.push(DIGITS[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -889,5 +916,36 @@ mod tests {
         assert_eq!(online_dictionary_direction("xx-yy hello"), None);
         assert_eq!(online_dictionary_direction("hello world"), None);
         assert_eq!(online_dictionary_direction("en-de"), None);
+    }
+
+    #[test]
+    fn is_http_url_accepts_only_lowercase_http_schemes() {
+        assert!(super::is_http_url("http://example.com"));
+        assert!(super::is_http_url("https://example.com/a"));
+        assert!(!super::is_http_url("HTTPS://example.com"));
+        assert!(!super::is_http_url(" https://example.com"));
+        assert!(!super::is_http_url("ftp://example.com"));
+        assert!(!super::is_http_url("//example.com"));
+        assert!(!super::is_http_url(""));
+    }
+
+    #[test]
+    fn humanize_bytes_matches_upstream_format() {
+        assert_eq!(super::humanize_bytes(0.0), "0.00 B ");
+        assert_eq!(super::humanize_bytes(1024.0), "1024.00 B ");
+        assert_eq!(super::humanize_bytes(1572864.0), "1.50 MB");
+        assert_eq!(super::humanize_bytes(1024f64.powi(4) * 2.0), "2.00 TB");
+        assert_eq!(super::humanize_bytes(1024f64.powi(6)), "1048576.00 TB");
+    }
+
+    #[test]
+    fn hex_encode_is_lowercase_and_zero_padded() {
+        assert_eq!(super::hex_encode(&[]), "");
+        assert_eq!(super::hex_encode(&[0x00, 0x0f, 0xa0, 0xff]), "000fa0ff");
+        let expected: String = (0u8..=255).map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(
+            super::hex_encode(&(0u8..=255).collect::<Vec<_>>()),
+            expected
+        );
     }
 }

@@ -1056,7 +1056,7 @@ fn current_sidecars(source: &Path, include_index_meta: bool) -> Result<Vec<Backu
         files.push(BackupFile {
             name,
             bytes,
-            sha256: hex(&hasher.finalize()),
+            sha256: crate::engine::util::hex_encode(&hasher.finalize()),
         });
     }
     Ok(files)
@@ -1130,7 +1130,7 @@ fn copy_file(
     Ok(BackupFile {
         name: name.to_string(),
         bytes,
-        sha256: hex(&hasher.finalize()),
+        sha256: crate::engine::util::hex_encode(&hasher.finalize()),
     })
 }
 
@@ -1151,12 +1151,8 @@ fn write_hashed(
     Ok(BackupFile {
         name: name.to_string(),
         bytes: content.len() as u64,
-        sha256: hex(&Sha256::digest(content)),
+        sha256: crate::engine::util::hex_encode(&Sha256::digest(content)),
     })
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 pub(super) fn write_atomic(path: &Path, content: &[u8]) -> Result<(), String> {

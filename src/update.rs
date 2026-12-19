@@ -74,10 +74,7 @@ fn verify(bytes: &[u8], checksum: &str, name: &str) -> Result<(), String> {
     {
         return Err("invalid release checksum sidecar".into());
     }
-    let actual: String = Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let actual = crate::engine::util::hex_encode(&Sha256::digest(bytes));
     if !actual.eq_ignore_ascii_case(parts[0]) {
         return Err("SHA-256 mismatch; executable was not changed".into());
     }

@@ -41,7 +41,7 @@ pub fn legacy_seed_scope_digest(site: &str, seeds: &[String], within_seed_path: 
 fn ordered_scope_digest(site: Option<&str>, seeds: &[String], within_seed_path: bool) -> String {
     let scope = serde_json::to_vec(&(site, seeds, within_seed_path))
         .expect("strings and booleans always serialize");
-    hex(&Sha256::digest(&scope))
+    crate::engine::util::hex_encode(&Sha256::digest(&scope))
 }
 
 /// Checkpoint filename for a scoped crawl.
@@ -80,10 +80,6 @@ pub fn frontier_checkpoint_names(index_dir: &Path) -> io::Result<Vec<String>> {
     }
     names.sort();
     Ok(names)
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn valid_scope_digest(digest: &str) -> bool {

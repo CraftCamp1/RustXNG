@@ -1047,12 +1047,7 @@ fn request_cache_key(request: &EngineRequest, proxy: Option<&str>) -> Result<Str
         proxy.map(str::trim),
     ))
     .map_err(|error| NetworkError::Build(error.to_string()))?;
-    use std::fmt::Write;
-    let mut key = String::with_capacity(64);
-    for byte in Sha256::digest(identity) {
-        write!(&mut key, "{byte:02x}").expect("writing to a String cannot fail");
-    }
-    Ok(key)
+    Ok(crate::engine::util::hex_encode(&Sha256::digest(identity)))
 }
 
 fn is_retryable(error: &NetworkError) -> bool {

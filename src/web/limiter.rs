@@ -352,11 +352,6 @@ impl Limiter {
         self.enabled
     }
 
-    /// Upstream's `limiter.is_installed()`: the limiter is active.
-    pub fn is_installed(&self) -> bool {
-        self.enabled
-    }
-
     /// Resolve the real client IP from the direct peer and the forwarding
     /// headers, like upstream's `ProxyFix`.
     ///
@@ -658,7 +653,7 @@ impl Limiter {
 
     fn sign(&self, network: &str, expires: u64) -> String {
         let message = format!("{network}|{expires}");
-        hex(&super::image_proxy::hmac_sha256(
+        crate::engine::util::hex_encode(&super::image_proxy::hmac_sha256(
             &self.token_key,
             message.as_bytes(),
         ))
@@ -786,16 +781,6 @@ fn now_unix() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or(0)
-}
-
-fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push(DIGITS[(byte >> 4) as usize] as char);
-        out.push(DIGITS[(byte & 0x0f) as usize] as char);
-    }
-    out
 }
 
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {

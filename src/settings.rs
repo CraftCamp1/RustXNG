@@ -1143,7 +1143,7 @@ impl Settings {
             let mut bytes = [0u8; 32];
             getrandom::fill(&mut bytes)
                 .map_err(|error| format!("cannot generate a proxy signing key: {error}"))?;
-            self.server.secret_key = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+            self.server.secret_key = crate::engine::util::hex_encode(&bytes);
         }
         Ok(())
     }

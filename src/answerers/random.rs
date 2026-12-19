@@ -135,7 +135,7 @@ pub fn random_value(kind: &str, arguments: &[&str], rng: &mut Rng) -> Option<Str
             let mut hasher = Sha256::new();
             hasher.update(random_string(rng).as_bytes());
             let digest = hasher.finalize();
-            Some(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+            Some(crate::engine::util::hex_encode(&digest))
         }
         "uuid" => Some(uuid_v4(rng)),
         "color" => Some(format!("#{:06X}", rng.below(0x0100_0000))),
@@ -175,7 +175,7 @@ pub fn uuid_v4(rng: &mut Rng) -> String {
     }
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    let hex = crate::engine::util::hex_encode(&bytes);
     format!(
         "{}-{}-{}-{}-{}",
         &hex[0..8],

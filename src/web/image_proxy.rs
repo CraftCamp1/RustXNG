@@ -59,7 +59,7 @@ pub(super) fn purpose_key(secret: &str, purpose: &[u8]) -> [u8; 32] {
 
 pub(super) fn sign_for(secret: &str, purpose: &[u8], url: &str) -> String {
     let digest = hmac_sha256(&purpose_key(secret, purpose), url.as_bytes());
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    crate::engine::util::hex_encode(&digest)
 }
 
 /// Signs an image proxy URL.

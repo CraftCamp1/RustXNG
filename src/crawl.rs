@@ -126,11 +126,10 @@ impl Directives {
 /// including chrome and metadata an extractor drops.
 pub fn body_digest(bytes: &[u8]) -> String {
     use sha2::Digest;
-    let hash: String = sha2::Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    format!("sha256:{hash}")
+    format!(
+        "sha256:{}",
+        crate::engine::util::hex_encode(&sha2::Sha256::digest(bytes))
+    )
 }
 
 /// A machine-readable class for the fetch pipeline's error strings — all
