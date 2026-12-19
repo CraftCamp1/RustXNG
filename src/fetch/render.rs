@@ -96,6 +96,8 @@ async fn run(
     let mut child = super::pdf::safe_child_env(&mut process)
         .args(&command[1..])
         .env("TMPDIR", directory.path())
+        .env("TEMP", directory.path())
+        .env("TMP", directory.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
