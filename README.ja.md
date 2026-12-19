@@ -42,7 +42,7 @@ PostgreSQL、MySQL、MariaDB、SQLite、MongoDB、Valkeyを検索元にする場
 
 [公式イメージ](https://github.com/orgs/RustXNG/packages/container/package/rustxng)はLinuxのAMD64とARM64に対応しています。
 <!-- x-release-please-start-version -->
-最新の安定版を使う場合は`latest`を、版を固定する場合は`ghcr.io/rustxng/rustxng:0.80.0`を指定します。
+最新の安定版を使う場合は`latest`を、版を固定する場合は`ghcr.io/rustxng/rustxng:0.90.0`を指定します。
 <!-- x-release-please-end -->
 
 ```bash

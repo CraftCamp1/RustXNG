@@ -3,6 +3,19 @@
 
 このファイルの形式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に従います。バージョニング方針は本文末尾の「セマンティックバージョニング」を参照してください。
 
+## [0.90.0](https://github.com/RustXNG/RustXNG/compare/v0.80.0...v0.90.0) (2026-12-19)
+
+### Performance & Cleanup
+
+* **Zero-copy response cache & RESP unification:** Shared `EngineResponse.body` via `Arc<Vec<u8>>` to eliminate multi-megabyte cache-store/hit copies, and consolidated duplicated Valkey/Redis RESP protocol helpers between `src/cache.rs` and `src/engines/valkey_server.rs`.
+* **Pruned unverified scrapers, broken plugins & unused crate features:** Removed 57 unverified/broken disabled scraper modules (75 `settings.toml` entries, 13,275 lines), 3 broken or no-op plugins (`ahmia_filter`, `infinite_scroll`, `tor_check`), dead XPath value helpers, and unused Cargo features (`quick-xml/serialize`, `reqwest/cookies`, `tantivy` default stemmer), while explicitly declaring `hyper-util` server features.
+
+### Security & Reliability
+
+* **Crawler multi-site prune safety:** Fixed global `--scope` filtering so non-matching sites disable pruning instead of falling back to host-wide deletion, unified per-site `[[site]].scope` overrides, and deferred overlapping per-site and shared-host scopes until every participating site completes discovery cleanly.
+* **Search deadlines, idle shutdown & bounded reads:** Propagated the absolute search deadline into local-index embedding blending and final reranking, replaced timestamp-only idle tracking with an RAII active-request guard (`IdleTracker`) so long-running requests are never interrupted mid-flight, and removed the dead unbounded `response.bytes()` branch in `src/network.rs`.
+* **Release pipeline & cross-platform CI fixes:** Eliminated the `SHA256SUMS.tmp` self-hashing race by writing outside `dist/`, serialized stable release alias promotion via a repository-wide `release-publish` concurrency group, validated existing RC `isPrerelease` flags, added historical pre-SBOM release cutoff handling with round-trip checksum tests, tightened SemVer tag parsing to ASCII digits, preserved Windows/Playwright child environment variables and `TEMP`/`TMP` profile isolation for the JS page renderer, and added Poppler to the MariaDB CI job.
+
 ## [0.80.0](https://github.com/RustXNG/RustXNG/compare/v0.70.1...v0.80.0) (2026-12-19)
 
 ### Features

@@ -42,7 +42,7 @@ PostgreSQL, MySQL, MariaDB, SQLite, MongoDB 또는 Valkey를 검색 소스로 �
 
 [공식 이미지](https://github.com/orgs/RustXNG/packages/container/package/rustxng)는 Linux AMD64와 ARM64를 지원합니다.
 <!-- x-release-please-start-version -->
-최신 안정 버전을 쓰려면 `latest`를, 버전을 고정하려면 `ghcr.io/rustxng/rustxng:0.80.0`을 지정하세요.
+최신 안정 버전을 쓰려면 `latest`를, 버전을 고정하려면 `ghcr.io/rustxng/rustxng:0.90.0`을 지정하세요.
 <!-- x-release-please-end -->
 
 ```bash
