@@ -7,7 +7,7 @@ interface OpenSourceShowcaseProps {
   lang: SiteLang;
 }
 
-type StageId = 'search' | 'scrape' | 'mcp';
+type StageId = 'search' | 'scrape' | 'research' | 'mcp';
 type InstallId = 'cargo' | 'docker' | 'mcp';
 
 const TERMINAL_DEMOS: {
@@ -68,21 +68,49 @@ It provides the building blocks needed for writing networking applications.
     });`,
   },
   {
+    id: 'research',
+    tab: 'GET /research',
+    captionJa:
+      '検索とページ読解を段階的に実行し、引用と根拠を付けたレポートを SSE / NDJSON で逐次返します。',
+    captionEn:
+      'Runs staged searches and page reads, streaming an evidence-grounded report over SSE or NDJSON.',
+    command: `curl -sN -G http://127.0.0.1:29483/research \\
+  --data-urlencode 'q=tantivy bm25 scoring' -d depth=2 -d stream=true`,
+    output: `event: stage
+data: {"type":"stage","stage":1,"name":"plan","state":"completed"}
+
+event: query
+data: {"type":"query","stage":1,"query":"tantivy bm25 scoring"}
+
+event: source
+data: {"type":"source","stage":1,"url":"https://docs.rs/tantivy/latest/tantivy/","title":"tantivy — Rust","fetched":true}
+
+event: evidence
+data: {"type":"evidence","sources":8,"independent_sources":6,"quotes":12,"conflicts":0}
+
+event: done
+data: {"type":"done","report":{"sources":[...8],"elapsed_ms":8412}}`,
+  },
+  {
     id: 'mcp',
     tab: 'rustxng mcp',
     captionJa:
-      '読み取り専用の search / read_page / scrape_page を stdio または HTTP（POST /mcp）で提供します。',
+      '読み取り専用の search / read_page / scrape_page / research を stdio または HTTP（POST /mcp）で提供します。',
     captionEn:
-      'Exposes read-only search, read_page, and scrape_page tools over stdio or Streamable HTTP (POST /mcp).',
+      'Exposes read-only search, read_page, scrape_page, and research tools over stdio or Streamable HTTP (POST /mcp).',
     command: `rustxng mcp --profile standard`,
     output: `mcp server ready (stdio · profile=standard · read-only)
-tools: search, read_page, scrape_page
+tools: search, read_page, scrape_page, research
 
--> call search { q: "tokio task spawn", max_results: 5 }
-<- 5 results (snippets <= 500 chars)
+-> call search { query: "tokio task spawn", limit: 5 }
+<- 5 results (snippets <= 500 chars) · offset 0
 
--> call read_page { url: "https://tokio.rs/tokio/tutorial/spawning", max_tokens: 4000 }
-<- 3 passages · tokens: 1,180 / 4,000 (cl100k_base) · next_offset: 4000`,
+-> call read_page { url: "https://tokio.rs/tokio/tutorial/spawning", max_chars: 4000,
+                    tokenizer: "cl100k_base", max_payload_tokens: 4000 }
+<- 3 passages · 1,180 tokens / 4,000 · next_offset: 4000
+
+-> call research { query: "tokio task spawn cancellation safety", depth: 2, max_sources: 8 }
+<- report · 8 sources · grounded quotes · stop_reason: null`,
   },
 ];
 
@@ -245,8 +273,8 @@ export function OpenSourceShowcase({ lang }: OpenSourceShowcaseProps) {
               </h3>
               <p className="mt-2 mb-0 text-[13.5px] leading-[1.8] text-[var(--ink-secondary)]">
                 {lang === 'ja'
-                  ? 'ブラウザ検索 UI、HTTP API、読み取り専用 MCP を 1 プロセスで提供。'
-                  : 'Web UI, HTTP endpoints, and read-only MCP from one process.'}
+                  ? 'ブラウザ検索 UI、HTTP API、読み取り専用 MCP 4 ツールを 1 プロセスで提供。'
+                  : 'Web UI, HTTP endpoints, and four read-only MCP tools in one process.'}
               </p>
             </div>
           </div>
@@ -332,10 +360,22 @@ export function OpenSourceShowcase({ lang }: OpenSourceShowcaseProps) {
                       : 'JSON-LD and table extraction',
                   ],
                   [
+                    'GET · POST /research',
+                    lang === 'ja'
+                      ? '複数ソースの引用付きレポート（SSE / NDJSON）'
+                      : 'Cited multi-source report (SSE / NDJSON)',
+                  ],
+                  [
                     'POST /mcp',
                     lang === 'ja'
-                      ? '読み取り専用 MCP（stdio / HTTP）'
-                      : 'Read-only MCP (stdio & HTTP)',
+                      ? '読み取り専用 4 ツール（search / read_page / scrape_page / research）'
+                      : 'Four read-only tools: search, read_page, scrape_page, research',
+                  ],
+                  [
+                    'SDK',
+                    lang === 'ja'
+                      ? 'Python・TypeScript・Rust クライアント'
+                      : 'Python, TypeScript, and Rust clients',
                   ],
                 ].map(([ep, desc]) => (
                   <div

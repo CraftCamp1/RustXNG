@@ -1,9 +1,9 @@
 # エンジン移植の状況（カバレッジ）
 
-SearXNGのエンジン定義を移植しています。Google関連の一部エンジンと連携は意図的に削除しています。**型を移植したことと、既定で有効なこと・アクセスの許可があること・安定して結果を返すことは別です。** 数値は `tools/coverage.py` で再計測できます。現在の設定上の有効件数・監査状況は[プロバイダー台帳](PROVIDERS.md)を確認してください。
+SearXNGのエンジン定義を移植しています。Google関連の一部エンジンと連携は意図的に削除しています。**型を移植したことと、既定で有効なこと・アクセスの許可があること・安定して結果を返すことは別です。** 現在の設定上の件数は `tools/provider_inventory.py` で再計測できます。現在の設定上の有効件数・監査状況は[プロバイダー台帳](PROVIDERS.md)を確認してください。
 
 ```bash
-python3 tools/coverage.py /path/to/searxng settings.toml
+python3 tools/provider_inventory.py   # docs/providers.csv を更新
 ```
 
 ## 過去の移植時点の記録（現在の既定設定ではない）

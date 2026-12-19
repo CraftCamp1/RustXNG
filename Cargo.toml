@@ -6,9 +6,38 @@ rust-version = "1.89"
 license = "AGPL-3.0-or-later"
 description = "Self-hosted metasearch and web extraction server for humans and AI agents, based on SearXNG"
 repository = "https://github.com/RustXNG/RustXNG"
+homepage = "https://xng.sahen.site"
+documentation = "https://docs.rs/rustxng"
 readme = "README.md"
-keywords = ["searxng", "metasearch", "search-engine", "privacy"]
+keywords = ["metasearch", "search-engine", "ai-agent", "mcp", "privacy"]
 categories = ["web-programming::http-server"]
+# Ship only what `cargo install rustxng` and `docs.rs` need: the crate sources,
+# the shipped profiles, embedded templates/static assets and the legal notices.
+exclude = [
+    "bench/",
+    "site/",
+    "tools/",
+    "sdk/",
+    "fuzz/",
+    "index-docs/",
+    "deploy/",
+    "docs/audit/",
+    "docs/engineering/",
+    "docs/*-2026-*.md",
+    ".github/",
+    "Dockerfile",
+    ".dockerignore",
+    ".mergify.yml",
+    "deny.toml",
+    "rustfmt.toml",
+    "release-please-config.json",
+    ".release-please-manifest.json",
+    ".markdownlint.json",
+    ".editorconfig",
+    ".gitattributes",
+    ".gitignore",
+    "CODE_OF_CONDUCT.md",
+]
 
 [dependencies]
 axum = "0.8"

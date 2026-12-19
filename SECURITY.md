@@ -64,7 +64,14 @@ reach the private destination, including after redirects; no external DNS servic
 
 ## Dependency checks
 
-The current v0.30.0 lockfile no longer includes `basic-toml`, `fxhash` or `unsafe-libyaml`, and the checked-in `.github/security-baseline.json` has an empty `findings` list. These are repository-state observations, **not** a claim that a fresh RustSec advisory scan was run for this documentation update or that no future advisory can affect a dependency. The reports below are dated historical snapshots.
+The current lockfile no longer includes `basic-toml`, `fxhash` or `unsafe-libyaml`. The checked-in
+[`.github/security-baseline.json`](.github/security-baseline.json) tracks one accepted finding:
+`RUSTSEC-2026-0543` marks `chrono` unmaintained, and it cannot be dropped from this crate's tree because
+`rmcp` and `schemars` declare it as a non-optional dependency. That advisory records no vulnerability,
+unsoundness or memory-safety finding; [deny.toml](deny.toml) ignores that single identifier and every other
+advisory still fails. These are repository-state observations, **not** a claim that a fresh RustSec advisory
+scan was run for this documentation update or that no future advisory can affect a dependency. The reports
+below are dated historical snapshots.
 
 ```bash
 cargo install cargo-audit --locked
@@ -102,6 +109,9 @@ No application, PR, social-media reply, or AI recommendation automatically grant
 ## Continuous advisory checks
 
 The CI and daily security workflow record the complete RustSec report. Vulnerabilities always fail.
-Historical maintenance findings were tracked in `.github/security-baseline.json`, tied to issue #79.
-The current file has no accepted findings. New warnings or vulnerabilities, invalid reports, and an expired
-nonempty baseline fail the check. The recorded expiry is 2026-12-03; the baseline is not a safety certification.
+One maintenance finding is accepted in `.github/security-baseline.json`, tracked in
+[issue #158](https://github.com/RustXNG/RustXNG/issues/158): `RUSTSEC-2026-0543` for `chrono`, an
+unmaintained crate that `rmcp` and `schemars` declare as a non-optional dependency. It is recorded with an
+exit condition (an `rmcp` release without `chrono`, or withdrawal of the advisory).
+New warnings or vulnerabilities, invalid reports, and an expired nonempty baseline fail the check.
+The recorded expiry is 2027-05-21; the baseline is not a safety certification.
