@@ -3,6 +3,20 @@
 
 このファイルの形式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に従います。バージョニング方針は本文末尾の「セマンティックバージョニング」を参照してください。
 
+## [0.80.0](https://github.com/RustXNG/RustXNG/compare/v0.70.1...v0.80.0) (2026-12-19)
+
+### Features
+
+* **Opt-in database engines & dead-adapter cleanup:** Moved database engine drivers (`postgresql`, `mysql_server`, `mariadb_server`, `sqlite`, `mongodb`) behind the opt-in `db-engines` Cargo feature, shrinking default binary dependencies and build footprint while pruning broken adapters.
+* **Prerelease (`-rc.N`) release pipeline:** Extended `tools/release_tools.py`, `tools/release_state.py`, and `.github/workflows/release.yml` to support `vMAJOR.MINOR.PATCH-rc.N` tags as verified GitHub prereleases without mutating `:latest` or stable release aliases.
+* **Production deploy kit & reproducible benchmark harness:** Added production deployment presets, supply-chain attestation fixes, and the offline reproducible benchmark harness (`bench/harness/`).
+
+### Security & Reliability
+
+* **Hostile content & crawler integrity:** Bounded HTML/XML/JSON parsing and HTML nesting depth in both web extraction and `rustxng-index`, tightened storage budgets, deferred shared-host pruning without explicit scope, tracked `rel=nofollow` anchors during prune eligibility, and closed index pruning, locking, and truncation gaps.
+* **Server, search deadlines & offline isolation:** Hardened graceful shutdown and request handling, enforced search deadlines while preserving research provenance, kept `local_only` mode strictly offline across web routes, autocompleter, and SDKs, and tightened OpenAPI and client contracts.
+* **Documentation & repository hygiene:** Removed stale docs/scripts, regenerated `docs/providers.csv`, corrected factual drift, and cleaned comment hygiene.
+
 ## [0.70.1](https://github.com/RustXNG/RustXNG/compare/v0.70.0...v0.70.1) (2026-12-18)
 
 ### Bug Fixes
