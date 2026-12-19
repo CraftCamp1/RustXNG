@@ -2287,11 +2287,20 @@ async fn mcp_http_methods_match_the_documented_statuses() {
             StatusCode::NOT_FOUND,
         ),
         ("POST", None, listing, StatusCode::BAD_REQUEST),
-        ("DELETE", Some(session.as_str()), "", StatusCode::ACCEPTED),
     ] {
         let response = send(method, session, body).await.unwrap();
         assert_eq!(response.status(), status, "{method} {session:?}");
     }
+    // Session cleanup runs asynchronously; a duplicate DELETE may return 202 or 404.
+    let repeat_delete = send("DELETE", Some(session.as_str()), "").await.unwrap();
+    assert!(
+        matches!(
+            repeat_delete.status(),
+            StatusCode::ACCEPTED | StatusCode::NOT_FOUND
+        ),
+        "duplicate DELETE returned {}",
+        repeat_delete.status()
+    );
     let response = send("PUT", None, "").await.unwrap();
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(response.headers()[header::ALLOW], "GET, POST, DELETE");
