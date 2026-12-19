@@ -10,10 +10,15 @@ from .client import (
 )
 from .types import (
     BudgetUsage,
-    CrawledPage,
+    ClaimExcerpt,
     CrawlReport,
+    CrawledPage,
     EvidenceBundle,
+    EvidenceConflict,
     ExtractReport,
+    GroundedSource,
+    IndependenceReport,
+    LocatedQuote,
     MapReport,
     MappedUrl,
     Readiness,
@@ -25,7 +30,10 @@ from .types import (
     ScrapeResult,
     SearchResponse,
     SearchResult,
+    SourceCluster,
+    SourceTimestamps,
     SuspendedEngine,
+    TopicComparison,
 )
 
 __version__ = "0.95.0"  # x-release-please-version
@@ -34,10 +42,15 @@ __all__ = [
     "DEFAULT_BASE_URL",
     "DEFAULT_TIMEOUT",
     "BudgetUsage",
-    "CrawledPage",
+    "ClaimExcerpt",
     "CrawlReport",
+    "CrawledPage",
     "EvidenceBundle",
+    "EvidenceConflict",
     "ExtractReport",
+    "GroundedSource",
+    "IndependenceReport",
+    "LocatedQuote",
     "MapReport",
     "MappedUrl",
     "Readiness",
@@ -53,5 +66,8 @@ __all__ = [
     "ScrapeResult",
     "SearchResponse",
     "SearchResult",
+    "SourceCluster",
+    "SourceTimestamps",
     "SuspendedEngine",
+    "TopicComparison",
 ]

@@ -9,6 +9,8 @@ info:
     4xx are always validation; 5xx inherit the page error classes
     robots/ssrf/timeout/upstream/redirect/body/fetch. csv/rss/image proxy are
     text/plain, html is templated).
+    Even with `search.mode = local_only`, the explicit URL routes `/scrape`,
+    `/crawl`, `/map` and `/extract` fetch the requested URL directly.
     This spec describes the implementation; it does not guarantee the terms of
     the upstream providers.
   license:
@@ -763,10 +765,16 @@ components:
         cut and reported via `truncated_by_budget` (`/research` reports `truncated` and
         `stop_reason`). Outside `/research`, a 400 is returned when even the required fields
         do not fit.
-    Q:
+    AutocompleteQ:
       name: q
       in: query
       required: false
+      schema: { type: string, maxLength: 256 }
+      description: Truncated to the first 256 characters. Missing or blank input returns an empty array.
+    Q:
+      name: q
+      in: query
+      required: true
       schema: { type: string, maxLength: 2048 }
       description: The query. Empty is a 400. Over 2048 characters is a 400.
 paths:
@@ -864,13 +872,39 @@ paths:
             Location:
               schema: { type: string }
         '400': { description: Same as GET }
+        '408':
+          description: Request body read timed out
+          content:
+            text/plain:
+              schema: { type: string }
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '413':
+          description: Request body exceeds 64 KiB
+          content:
+            text/plain:
+              schema: { type: string }
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '415':
+          description: Expected application/x-www-form-urlencoded
+          content:
+            text/plain:
+              schema: { type: string }
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429':
+          description: Rate limit exceeded. Retry-After attached.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
   /autocompleter:
     get:
       operationId: getAutocompleter
       summary: Query suggestions
       description: Only the known backends (duckduckgo / wikipedia / mwmbl), cut off after 5 seconds overall. Subject to the limiter.
       parameters:
-        - $ref: '#/components/parameters/Q'
+        - $ref: '#/components/parameters/AutocompleteQ'
         - { name: backend, in: query, schema: { type: string }, description: Comma-separated. Unknown names are ignored. }
         - { name: locale, in: query, schema: { type: string } }
       responses:
@@ -879,6 +913,11 @@ paths:
           content:
             application/json:
               schema: { type: array, items: { type: string } }
+        '400':
+          description: Invalid locale
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
         '429':
           description: Limiter
   /map:
@@ -1032,7 +1071,26 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
-        '429': { description: Limiter }
+        '408':
+          description: Request body read timed out
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '413':
+          description: Request body exceeds 64 KiB
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '415':
+          description: Expected application/json
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
   /crawl:
     get:
       operationId: getCrawl
@@ -1143,6 +1201,21 @@ paths:
               schema: { type: string, description: One event per line }
         '400':
           description: question empty or too long, bad depth/max_tokens/tokenizer, wrong field types
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '408':
+          description: Request body read timed out
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '413':
+          description: Request body exceeds 64 KiB
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '415':
+          description: Expected application/json
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -1297,6 +1370,11 @@ paths:
           description: Unknown or terminated session
         '406':
           description: Accept must list both application/json and text/event-stream
+        '408':
+          description: Request body read timed out
+          content:
+            text/plain:
+              schema: { type: string }
         '415':
           description: Content-Type must be application/json
         '429': { $ref: '#/components/responses/McpRateLimited' }

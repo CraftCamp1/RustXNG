@@ -64,6 +64,7 @@ export interface SearchResponse {
   suggestions?: string[];
   unresponsive_engines?: string[][];
   suspended_engines?: SuspendedEngine[];
+  evidence?: EvidenceBundle;
   truncated_by_budget?: boolean;
   truncatedByBudget?: boolean;
   [key: string]: unknown;
@@ -214,11 +215,96 @@ export interface ResearchSource {
   [key: string]: unknown;
 }
 
-/** The raw evidence of a research run, usable without an LLM report. */
+export interface SourceTimestamps {
+  published_at?: string;
+  modified_at?: string;
+  fetched_at: string;
+  [key: string]: unknown;
+}
+
+export interface GroundedSource {
+  source_id: string;
+  url: string;
+  canonical_url?: string;
+  title: string;
+  cluster_id: number;
+  independent: boolean;
+  timestamps: SourceTimestamps;
+  paragraph_count: number;
+  content?: string;
+  query?: string;
+  [key: string]: unknown;
+}
+
+export interface LocatedQuote {
+  quote_id: string;
+  source_id: string;
+  source_url: string;
+  paragraph_id: string;
+  quote: string;
+  char_start: number;
+  char_end: number;
+  score: number;
+  matched_terms: string[];
+  verified: boolean;
+  timestamps: SourceTimestamps;
+  [key: string]: unknown;
+}
+
+export interface SourceCluster {
+  cluster_id: number;
+  canonical_host: string;
+  member_source_ids: string[];
+  reason: "same_domain" | "shared_canonical" | "near_duplicate_content" | "merged_syndication";
+  [key: string]: unknown;
+}
+
+export interface IndependenceReport {
+  total_sources: number;
+  independent_clusters: number;
+  independence_ratio: number;
+  clusters: SourceCluster[];
+  [key: string]: unknown;
+}
+
+export interface ClaimExcerpt {
+  source_id: string;
+  source_url: string;
+  paragraph_id: string;
+  text: string;
+  char_start: number;
+  char_end: number;
+  [key: string]: unknown;
+}
+
+export interface TopicComparison {
+  topic_terms: string[];
+  supporting_sources: string[];
+  independent_support_count: number;
+  excerpts: ClaimExcerpt[];
+  consensus: "strong_consensus" | "partial_agreement" | "single_source" | "conflicting";
+  [key: string]: unknown;
+}
+
+export interface EvidenceConflict {
+  conflict_kind: "numeric_discrepancy" | "date_discrepancy" | "polarity_conflict";
+  topic_terms: string[];
+  claim_a: ClaimExcerpt;
+  claim_b: ClaimExcerpt;
+  summary: string;
+  [key: string]: unknown;
+}
+
 export interface EvidenceBundle {
-  question: string;
-  queries: string[];
-  sources: ResearchSource[];
+  query: string;
+  generated_at: string;
+  sources: GroundedSource[];
+  quotes: LocatedQuote[];
+  independence: IndependenceReport;
+  comparisons: TopicComparison[];
+  conflicts: EvidenceConflict[];
+  question?: string;
+  queries?: string[];
   [key: string]: unknown;
 }
 
@@ -232,7 +318,10 @@ export interface BudgetUsage {
 }
 
 /** Answer of `GET|POST /research`: evidence bundle plus optional report. */
-export interface ResearchReport extends EvidenceBundle {
+export interface ResearchReport {
+  question: string;
+  queries: string[];
+  sources: ResearchSource[];
   report: string | null;
   llm_used: boolean;
   elapsed_ms?: number;
@@ -242,7 +331,7 @@ export interface ResearchReport extends EvidenceBundle {
   stopReason?: string;
   budget_usage?: BudgetUsage;
   budgetUsage?: BudgetUsage;
-  evidence?: Record<string, unknown>;
+  evidence?: EvidenceBundle;
   [key: string]: unknown;
 }
 
@@ -298,6 +387,14 @@ export interface RequestOptions {
 export interface SearchOptions {
   categories?: string | string[];
   engines?: string | string[];
+  enabled_engines?: string | string[];
+  enabledEngines?: string | string[];
+  disabled_engines?: string | string[];
+  disabledEngines?: string | string[];
+  enabled_plugins?: string | string[];
+  enabledPlugins?: string | string[];
+  disabled_plugins?: string | string[];
+  disabledPlugins?: string | string[];
   language?: string;
   pageno?: number;
   time_range?: string;

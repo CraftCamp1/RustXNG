@@ -609,6 +609,10 @@ class TestSearch(ClientTestCase):
             max_results=30,
             include_domains=["example.com", "example.org"],
             exclude_domains="ads.example.com",
+            enabled_engines=["mwmbl", "wikipedia"],
+            disabled_engines="other",
+            enabled_plugins=("one", "two"),
+            disabled_plugins="three",
             strict_engines=True,
             full=True,
             strategy="staged",
@@ -626,6 +630,10 @@ class TestSearch(ClientTestCase):
         self.assertEqual(query["max_results"], "30")
         self.assertEqual(query["include_domains"], "example.com,example.org")
         self.assertEqual(query["exclude_domains"], "ads.example.com")
+        self.assertEqual(query["enabled_engines"], "mwmbl,wikipedia")
+        self.assertEqual(query["disabled_engines"], "other")
+        self.assertEqual(query["enabled_plugins"], "one,two")
+        self.assertEqual(query["disabled_plugins"], "three")
         self.assertEqual(query["strict_engines"], "1")
         self.assertEqual(query["full"], "1")
         self.assertEqual(query["strategy"], "staged")
@@ -1146,6 +1154,29 @@ class TestBaseURLValidation(unittest.TestCase):
 
 
 class TestWireFields(unittest.TestCase):
+    def test_search_and_research_decode_grounded_evidence(self) -> None:
+        evidence = {
+            "query": "rust",
+            "generated_at": "2026-01-01T00:00:00Z",
+            "sources": [{"source_id": "s1", "timestamps": {"fetched_at": "today"}}],
+            "quotes": [{"source_id": "s1", "verified": True, "future": 1}],
+            "independence": {"clusters": [{"member_source_ids": ["s1"]}]},
+            "comparisons": [{"excerpts": [{"text": "claim"}]}],
+            "conflicts": [{"claim_a": {"text": "first"}, "claim_b": {"text": "second"}}],
+        }
+        for model in (SearchResponse, ResearchReport):
+            bundle = model.from_dict({"evidence": evidence}).evidence
+            self.assertEqual(bundle.query, "rust")
+            self.assertEqual(bundle.generated_at, evidence["generated_at"])
+            self.assertEqual(bundle.sources[0].source_id, "s1")
+            self.assertEqual(bundle.sources[0].timestamps.fetched_at, "today")
+            self.assertTrue(bundle.quotes[0].verified)
+            self.assertEqual(bundle.quotes[0].extra, {"future": 1})
+            self.assertEqual(bundle.independence.clusters[0].member_source_ids, ["s1"])
+            self.assertEqual(bundle.comparisons[0].excerpts[0].text, "claim")
+            self.assertEqual(bundle.conflicts[0].claim_a.text, "first")
+            self.assertEqual(bundle.conflicts[0].claim_b.text, "second")
+
     def test_server_field_named_extra_survives(self) -> None:
         result = SearchResult.from_dict(
             {"url": "https://example.com/x", "title": "X", "extra": {"kind": "server-field"}}

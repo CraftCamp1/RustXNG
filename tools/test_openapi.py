@@ -141,6 +141,38 @@ class OpenApiContractTests(unittest.TestCase):
         max_queries = documented_params("/research")["max_queries"]["schema"]["maximum"]
         self.assertEqual(max_queries, int(research.group(1)))
 
+    def test_autocomplete_query_is_optional_and_truncated(self) -> None:
+        parameters = SPEC["components"]["parameters"]
+        for path in ("/search", "/research"):
+            self.assertEqual(documented_params(path)["q"], {"$ref": "#/components/parameters/Q"})
+        self.assertTrue(parameters["Q"]["required"])
+        query = documented_params("/autocompleter")["q"]
+        self.assertEqual(query, {"$ref": "#/components/parameters/AutocompleteQ"})
+        prefix = parameters["AutocompleteQ"]
+        self.assertFalse(prefix["required"])
+        limit = constant("MAX_AUTOCOMPLETE_QUERY_CHARS", "web/handlers.rs")
+        self.assertEqual(prefix["schema"], {"type": "string", "maxLength": limit})
+        self.assertIn("truncat", prefix["description"].lower())
+        invalid = SPEC["paths"]["/autocompleter"]["get"]["responses"]["400"]
+        self.assertIn("locale", invalid["description"])
+        self.assertEqual(
+            invalid["content"]["application/json"]["schema"],
+            {"$ref": "#/components/schemas/Error"},
+        )
+
+    def test_post_rejections_match_the_router(self) -> None:
+        for path in ("/search", "/scrape", "/research"):
+            responses = SPEC["paths"][path]["post"]["responses"]
+            for status in ("408", "413", "415", "429"):
+                with self.subTest(path=path, status=status):
+                    content = responses[status]["content"]
+                    self.assertEqual(
+                        content["application/json"]["schema"],
+                        {"$ref": "#/components/schemas/Error"},
+                    )
+        timeout = SPEC["paths"]["/mcp"]["post"]["responses"]["408"]
+        self.assertEqual(timeout["content"]["text/plain"]["schema"], {"type": "string"})
+
     def test_search_modes_match_the_settings_enum(self) -> None:
         source = (ROOT / "src" / "settings.rs").read_text(encoding="utf-8")
         enum = re.search(r"pub enum SearchMode \{(.*?)\n\}", source, re.S)
@@ -213,6 +245,7 @@ class OpenApiContractTests(unittest.TestCase):
 
     def test_parameters_match_the_handler_structs(self) -> None:
         for path, name, source in (
+            ("/autocompleter", "AutocompleteParams", "web/handlers.rs"),
             ("/scrape", "ScrapeParams", "web/scrape_api.rs"),
             ("/crawl", "CrawlParams", "web/crawl_api.rs"),
             ("/research", "ResearchParams", "web/handlers.rs"),

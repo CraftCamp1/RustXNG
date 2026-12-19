@@ -7,7 +7,7 @@
   input.setAttribute('list', list.id);
   document.body.appendChild(list);
   var controller = null;
-  var remoteEnabled = {% if autocomplete != "none" && autocomplete != "" %}true{% else %}false{% endif %};
+  var remoteEnabled = {% if autocomplete != "none" %}true{% else %}false{% endif %};
   input.addEventListener('input', function () {
     if (controller) { controller.abort(); controller = null; }
     list.replaceChildren();

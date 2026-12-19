@@ -439,6 +439,10 @@ class RustXNGClient:
         *,
         categories: str | Iterable[str] | None = None,
         engines: str | Iterable[str] | None = None,
+        enabled_engines: str | Iterable[str] | None = None,
+        disabled_engines: str | Iterable[str] | None = None,
+        enabled_plugins: str | Iterable[str] | None = None,
+        disabled_plugins: str | Iterable[str] | None = None,
         language: str | None = None,
         pageno: int = 1,
         time_range: str | None = None,
@@ -468,8 +472,15 @@ class RustXNGClient:
         params: dict[str, Any] = {"q": q, "format": "json", "pageno": pageno}
         if categories is not None:
             params["categories"] = _join(categories)
-        if engines is not None:
-            params["engines"] = _join(engines)
+        for name, values in (
+            ("engines", engines),
+            ("enabled_engines", enabled_engines),
+            ("disabled_engines", disabled_engines),
+            ("enabled_plugins", enabled_plugins),
+            ("disabled_plugins", disabled_plugins),
+        ):
+            if values is not None:
+                params[name] = _join(values)
         if language is not None:
             params["language"] = language
         if time_range is not None:

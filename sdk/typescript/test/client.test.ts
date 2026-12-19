@@ -857,6 +857,29 @@ test("researchStream early break cancels the active reader", { timeout: 2000 }, 
   await closed;
 });
 
+test("search serializes engine and plugin preferences", async (t) => {
+  const calls: URL[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    calls.push(new URL(url));
+    return Response.json({ results: [] });
+  });
+  const client = makeClient();
+  await client.search("rust", {
+    enabled_engines: ["mwmbl", "wikipedia"], disabled_engines: "other",
+    enabled_plugins: ["one", "two"], disabled_plugins: "three",
+  });
+  await client.search("rust", {
+    enabledEngines: ["mwmbl", "wikipedia"], disabledEngines: "other",
+    enabledPlugins: ["one", "two"], disabledPlugins: "three",
+  });
+  for (const url of calls) {
+    assert.deepEqual(Object.fromEntries(url.searchParams), {
+      q: "rust", format: "json", enabled_engines: "mwmbl,wikipedia", disabled_engines: "other",
+      enabled_plugins: "one,two", disabled_plugins: "three",
+    });
+  }
+});
+
 test("additional options use server parameter names and budget fields have typed aliases", async (t) => {
   const calls: { url: URL; init?: RequestInit }[] = [];
   t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {

@@ -331,9 +331,19 @@ impl RustXngClient {
 
     /// `GET /search?format=json` with the query's parameters.
     pub async fn search(&self, query: &SearchQuery) -> Result<SearchApiResponse, ClientError> {
+        self.search_with_overrides(query, &SearchOverrides::default())
+            .await
+    }
+
+    /// Searches with per-request engine and plugin preferences.
+    pub async fn search_with_overrides(
+        &self,
+        query: &SearchQuery,
+        overrides: &SearchOverrides,
+    ) -> Result<SearchApiResponse, ClientError> {
         let response = self
             .request(Method::GET, "search")
-            .query(&query.pairs())
+            .query(&query.pairs(overrides))
             .send()
             .await?;
         self.decode(response).await
@@ -698,8 +708,21 @@ pub struct SearchQuery {
     pub accept_language: Option<String>,
 }
 
+/// Overrides engine and plugin preferences for a single search.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SearchOverrides {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled_engines: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled_engines: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled_plugins: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled_plugins: Option<Vec<String>>,
+}
+
 impl SearchQuery {
-    fn pairs(&self) -> Vec<(String, String)> {
+    fn pairs(&self, overrides: &SearchOverrides) -> Vec<(String, String)> {
         let mut pairs = vec![
             ("q".to_string(), self.q.clone()),
             ("format".to_string(), "json".to_string()),
@@ -707,8 +730,16 @@ impl SearchQuery {
         if let Some(categories) = &self.categories {
             pairs.push(("categories".to_string(), categories.join(",")));
         }
-        if let Some(engines) = &self.engines {
-            pairs.push(("engines".to_string(), engines.join(",")));
+        for (key, values) in [
+            ("engines", &self.engines),
+            ("enabled_engines", &overrides.enabled_engines),
+            ("disabled_engines", &overrides.disabled_engines),
+            ("enabled_plugins", &overrides.enabled_plugins),
+            ("disabled_plugins", &overrides.disabled_plugins),
+        ] {
+            if let Some(values) = values {
+                pairs.push((key.to_string(), values.join(",")));
+            }
         }
         if let Some(language) = &self.language {
             pairs.push(("language".to_string(), language.clone()));
@@ -1528,4 +1559,26 @@ pub struct ResearchSourceApi {
     pub query: String,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_serializes_engine_and_plugin_overrides() {
+        let query = SearchQuery::default();
+        let overrides = SearchOverrides {
+            enabled_engines: Some(vec!["a".into(), "b".into()]),
+            disabled_engines: Some(vec!["c".into()]),
+            enabled_plugins: Some(vec!["d".into(), "e".into()]),
+            disabled_plugins: Some(vec!["f".into()]),
+        };
+        let pairs: BTreeMap<_, _> = query.pairs(&overrides).into_iter().collect();
+        assert_eq!(pairs["enabled_engines"], "a,b");
+        assert_eq!(pairs["disabled_engines"], "c");
+        assert_eq!(pairs["enabled_plugins"], "d,e");
+        assert_eq!(pairs["disabled_plugins"], "f");
+        assert_eq!(query.pairs(&SearchOverrides::default()).len(), 2);
+    }
 }

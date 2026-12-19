@@ -13,7 +13,7 @@ use super::preferences::{
 };
 use super::{
     AboutTemplate, AppState, ErrorTemplate, IndexTemplate, PreferencesTemplate, ResultView,
-    ResultsTemplate, StatsTemplate, category_views, engine_views, render, with_cookies,
+    ResultsTemplate, StatsTemplate, category_views, engine_views,
 };
 use crate::aggregator::{SearchRequest, SearchResponse};
 use crate::engine::util::encode;
@@ -79,6 +79,18 @@ pub struct AutocompleteParams {
     pub locale: Option<String>,
 }
 
+fn render(template: impl askama::Template) -> Response {
+    (
+        [
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::X_FRAME_OPTIONS, "SAMEORIGIN"),
+            (header::REFERRER_POLICY, "no-referrer"),
+        ],
+        super::render(template),
+    )
+        .into_response()
+}
+
 /// `GET /` — the search form, or a search when `q` is set.
 pub async fn index(
     State(state): State<AppState>,
@@ -98,7 +110,7 @@ pub async fn index(
         .mode
         .as_deref()
         .and_then(|mode| mode.parse::<crate::settings::SearchMode>().ok());
-    search_form(&state, &headers, mode, None)
+    search_form(&state, &headers, mode, &params)
 }
 
 /// `GET /search`.
@@ -146,9 +158,13 @@ fn search_form(
     state: &AppState,
     headers: &HeaderMap,
     mode: Option<crate::settings::SearchMode>,
-    error: Option<String>,
+    params: &SearchParams,
 ) -> Response {
-    let preferences = preferences_of(headers, state);
+    let mut preferences = preferences_of(headers, state);
+    let pinned_theme = match apply_overrides(&mut preferences, params) {
+        Ok(theme) => theme,
+        Err(message) => return format_error(state, "html", StatusCode::BAD_REQUEST, &message),
+    };
     let categories = category_views(&state.searcher, &preferences.categories);
     render(IndexTemplate {
         mode: mode.map(|mode| mode.to_string()).unwrap_or_default(),
@@ -158,11 +174,11 @@ fn search_form(
         categories,
         engines: engine_views(&state.searcher),
         method: preferences.method,
-        theme: String::new(),
-        autocomplete: autocomplete_for(state, mode, preferences.autocomplete),
+        theme: pinned_theme.unwrap_or_default().to_string(),
+        autocomplete: autocomplete_for(state, mode, &preferences.autocomplete, params),
         autocomplete_min: state.settings().search.autocomplete_min,
-        has_error: error.is_some(),
-        error: error.unwrap_or_default(),
+        has_error: false,
+        error: String::new(),
         engine_count: state.searcher.registry.len(),
         time_range: String::new(),
         time_ranges: super::time_range_options(),
@@ -175,21 +191,19 @@ use crate::settings::MAX_PAGENO;
 fn autocomplete_for(
     state: &AppState,
     mode: Option<crate::settings::SearchMode>,
-    preferred: String,
+    preferred: &str,
+    params: &SearchParams,
 ) -> String {
-    if state.searcher.is_local_only() || mode == Some(crate::settings::SearchMode::LocalOnly) {
+    if state.searcher.is_local_only()
+        || mode == Some(crate::settings::SearchMode::LocalOnly)
+        || !preferred
+            .split(',')
+            .any(|name| crate::autocomplete::BACKENDS.contains(&name.trim()))
+    {
         return "none".to_string();
     }
-    if preferred.trim() == "none" {
-        return "none".to_string();
-    }
-    // The value reaches JavaScript, so only known backend names may pass.
-    preferred
-        .split(',')
-        .map(str::trim)
-        .filter(|backend| crate::autocomplete::BACKENDS.contains(backend))
-        .collect::<Vec<_>>()
-        .join(",")
+    // Leave the backend blank so an open tab follows cookie changes on each request.
+    params.autocomplete.clone().unwrap_or_default()
 }
 
 const THEMES: [&str; 4] = ["simple", "auto", "dark", "black"];
@@ -600,8 +614,18 @@ fn results_page(
         .iter()
         .map(ResultView::from_result)
         .collect();
+    let mut infoboxes: Vec<super::InfoboxView> = response
+        .infoboxes
+        .iter()
+        .map(super::InfoboxView::from_infobox)
+        .collect();
     if preferences.image_proxy {
         let secret = &state.settings().server.secret_key;
+        for infobox in &mut infoboxes {
+            if infobox.has_image {
+                infobox.img_src = super::image_proxy::proxied_url(&base, secret, &infobox.img_src);
+            }
+        }
         for result in &mut results {
             if !result.img_src.is_empty() {
                 result.img_src_proxy =
@@ -613,11 +637,6 @@ fn results_page(
             }
         }
     }
-    let infoboxes: Vec<super::InfoboxView> = response
-        .infoboxes
-        .iter()
-        .map(super::InfoboxView::from_infobox)
-        .collect();
     let engine_data: Vec<(String, Vec<(String, String)>)> = response
         .engine_data
         .iter()
@@ -632,7 +651,7 @@ fn results_page(
         .collect();
     let suspended_engines = super::suspended_engine_views(state.searcher.as_ref());
 
-    let autocomplete = autocomplete_for(state, mode, preferences.autocomplete.clone());
+    let autocomplete = autocomplete_for(state, mode, &preferences.autocomplete, params);
     let template = ResultsTemplate {
         instance_name: state.settings().general.instance_name.clone(),
         version: VERSION.to_string(),
@@ -952,12 +971,61 @@ pub async fn preferences_get(State(state): State<AppState>, headers: HeaderMap) 
     })
 }
 
+fn accepts_preference_origin(state: &AppState, headers: &HeaderMap) -> bool {
+    if headers
+        .get_all("sec-fetch-site")
+        .iter()
+        .any(|site| site.as_bytes().eq_ignore_ascii_case(b"cross-site"))
+    {
+        return false;
+    }
+    let mut origins = headers.get_all(header::ORIGIN).iter();
+    let Some(origin) = origins.next() else {
+        return true;
+    };
+    if origins.next().is_some() {
+        return false;
+    }
+    let target = match (
+        state.settings().server.base_url.as_ref(),
+        headers.get(header::HOST),
+    ) {
+        (None, Some(host)) => {
+            let Ok(host) = host.to_str() else {
+                return false;
+            };
+            format!("http://{host}")
+        }
+        _ => state.base_url(),
+    };
+    url::Url::parse(&target).is_ok_and(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && origin
+                .as_bytes()
+                .eq_ignore_ascii_case(url.origin().ascii_serialization().as_bytes())
+    })
+}
+
+fn preference_redirect(preferences: &Preferences) -> Response {
+    let mut response = Redirect::to("/preferences").into_response();
+    for (name, value) in preferences.to_cookies() {
+        let cookie = format!("{name}={value}; Path=/; Max-Age=31536000; SameSite=Lax");
+        if let Ok(value) = cookie.parse() {
+            response.headers_mut().append(header::SET_COOKIE, value);
+        }
+    }
+    response
+}
+
 /// `POST /preferences`.
 pub async fn preferences_post(
     State(state): State<AppState>,
-    _headers: HeaderMap,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if !accepts_preference_origin(&state, &headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let settings = state.settings();
     let form = parse_form(&String::from_utf8_lossy(&body));
     let value = |key: &str| {
@@ -974,10 +1042,7 @@ pub async fn preferences_post(
 
     if value("action").as_deref() == Some("reset") {
         let defaults = Preferences::from_settings(settings);
-        return with_cookies(
-            Redirect::to("/preferences").into_response(),
-            &defaults.to_cookies(),
-        );
+        return preference_redirect(&defaults);
     }
 
     let mut preferences = Preferences::from_settings(settings);
@@ -1051,10 +1116,7 @@ pub async fn preferences_post(
         preferences.enabled_plugins = selected_plugins;
     }
 
-    with_cookies(
-        Redirect::to("/preferences").into_response(),
-        &preferences.to_cookies(),
-    )
+    preference_redirect(&preferences)
 }
 
 /// `GET /stats`.
@@ -1481,9 +1543,7 @@ pub async fn about(State(state): State<AppState>) -> Response {
             &state.settings().plugins.enabled,
             &state.settings().plugins.disabled,
         ),
-        settings_path: crate::settings::Settings::path_from_env()
-            .map(|path| path.display().to_string())
-            .unwrap_or_default(),
+        settings_path: String::new(),
     })
 }
 
@@ -1722,6 +1782,10 @@ mod tests {
         let mut result = crate::results::SearchResult::new("https://example.com/", "Example");
         result.img_src = Some("https://images.example/a.png".into());
         response.results.push(result);
+        response.infoboxes.push(crate::results::Infobox {
+            img_src: Some("https://images.example/b.png".into()),
+            ..Default::default()
+        });
 
         for (flag, proxied) in [("1", true), ("0", false)] {
             let params = SearchParams {
@@ -1738,7 +1802,24 @@ mod tests {
                 .block_on(axum::body::to_bytes(html.into_body(), usize::MAX))
                 .unwrap();
             let body = String::from_utf8_lossy(&body);
-            assert_eq!(body.contains("/image_proxy?url="), proxied, "{flag}");
+            let document = scraper::Html::parse_document(&body);
+            for (selector, source) in [
+                (".results img", "https://images.example/a.png"),
+                (".infobox img", "https://images.example/b.png"),
+            ] {
+                let selector = scraper::Selector::parse(selector).unwrap();
+                let image = document.select(&selector).next().unwrap();
+                let expected = if proxied {
+                    super::super::image_proxy::proxied_url(
+                        &state.base_url(),
+                        &state.settings().server.secret_key,
+                        source,
+                    )
+                } else {
+                    source.to_string()
+                };
+                assert_eq!(image.value().attr("src"), Some(expected.as_str()));
+            }
         }
     }
 

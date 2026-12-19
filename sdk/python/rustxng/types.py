@@ -109,6 +109,7 @@ class SearchResponse:
     suspended_engines: list[SuspendedEngine] = field(default_factory=list)
     extra: dict[str, Any] = field(default_factory=dict)
     truncated_by_budget: bool = False
+    evidence: EvidenceBundle | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
@@ -117,6 +118,8 @@ class SearchResponse:
         known["suspended_engines"] = [
             SuspendedEngine.from_dict(item) for item in known.get("suspended_engines", [])
         ]
+        if isinstance(known.get("evidence"), Mapping):
+            known["evidence"] = EvidenceBundle.from_dict(known["evidence"])
         return cls(**known, extra=extra)
 
 
@@ -325,18 +328,174 @@ class ResearchSource:
 
 
 @dataclass
-class EvidenceBundle:
-    """The raw evidence of a research run, usable without an LLM report."""
+class SourceTimestamps:
+    published_at: str | None = None
+    modified_at: str | None = None
+    fetched_at: str = ""
+    extra: dict[str, Any] = field(default_factory=dict)
 
-    question: str = ""
-    queries: list[str] = field(default_factory=list)
-    sources: list[ResearchSource] = field(default_factory=list)
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
+        return _build(cls, data)
+
+
+@dataclass
+class GroundedSource:
+    source_id: str = ""
+    url: str = ""
+    canonical_url: str | None = None
+    title: str = ""
+    cluster_id: int = 0
+    independent: bool = False
+    timestamps: SourceTimestamps = field(default_factory=SourceTimestamps)
+    paragraph_count: int = 0
+    content: str = ""
+    query: str = ""
     extra: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
         known, extra = _split(cls, data)
-        known["sources"] = [ResearchSource.from_dict(item) for item in known.get("sources", [])]
+        if isinstance(known.get("timestamps"), Mapping):
+            known["timestamps"] = SourceTimestamps.from_dict(known["timestamps"])
+        return cls(**known, extra=extra)
+
+
+@dataclass
+class LocatedQuote:
+    quote_id: str = ""
+    source_id: str = ""
+    source_url: str = ""
+    paragraph_id: str = ""
+    quote: str = ""
+    char_start: int = 0
+    char_end: int = 0
+    score: float = 0.0
+    matched_terms: list[str] = field(default_factory=list)
+    verified: bool = False
+    timestamps: SourceTimestamps = field(default_factory=SourceTimestamps)
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
+        known, extra = _split(cls, data)
+        if isinstance(known.get("timestamps"), Mapping):
+            known["timestamps"] = SourceTimestamps.from_dict(known["timestamps"])
+        return cls(**known, extra=extra)
+
+
+@dataclass
+class SourceCluster:
+    cluster_id: int = 0
+    canonical_host: str = ""
+    member_source_ids: list[str] = field(default_factory=list)
+    reason: str = ""
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
+        return _build(cls, data)
+
+
+@dataclass
+class IndependenceReport:
+    total_sources: int = 0
+    independent_clusters: int = 0
+    independence_ratio: float = 0.0
+    clusters: list[SourceCluster] = field(default_factory=list)
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
+        known, extra = _split(cls, data)
+        known["clusters"] = [
+            SourceCluster.from_dict(item) for item in known.get("clusters", [])
+        ]
+        return cls(**known, extra=extra)
+
+
+@dataclass
+class ClaimExcerpt:
+    source_id: str = ""
+    source_url: str = ""
+    paragraph_id: str = ""
+    text: str = ""
+    char_start: int = 0
+    char_end: int = 0
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
+        return _build(cls, data)
+
+
+@dataclass
+class TopicComparison:
+    topic_terms: list[str] = field(default_factory=list)
+    supporting_sources: list[str] = field(default_factory=list)
+    independent_support_count: int = 0
+    excerpts: list[ClaimExcerpt] = field(default_factory=list)
+    consensus: str = ""
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
+        known, extra = _split(cls, data)
+        known["excerpts"] = [
+            ClaimExcerpt.from_dict(item) for item in known.get("excerpts", [])
+        ]
+        return cls(**known, extra=extra)
+
+
+@dataclass
+class EvidenceConflict:
+    conflict_kind: str = ""
+    topic_terms: list[str] = field(default_factory=list)
+    claim_a: ClaimExcerpt = field(default_factory=ClaimExcerpt)
+    claim_b: ClaimExcerpt = field(default_factory=ClaimExcerpt)
+    summary: str = ""
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
+        known, extra = _split(cls, data)
+        if isinstance(known.get("claim_a"), Mapping):
+            known["claim_a"] = ClaimExcerpt.from_dict(known["claim_a"])
+        if isinstance(known.get("claim_b"), Mapping):
+            known["claim_b"] = ClaimExcerpt.from_dict(known["claim_b"])
+        return cls(**known, extra=extra)
+
+
+@dataclass
+class EvidenceBundle:
+    query: str = ""
+    generated_at: str = ""
+    sources: list[GroundedSource] = field(default_factory=list)
+    quotes: list[LocatedQuote] = field(default_factory=list)
+    independence: IndependenceReport = field(default_factory=IndependenceReport)
+    comparisons: list[TopicComparison] = field(default_factory=list)
+    conflicts: list[EvidenceConflict] = field(default_factory=list)
+    question: str = ""
+    queries: list[str] = field(default_factory=list)
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
+        known, extra = _split(cls, data)
+        known["sources"] = [
+            GroundedSource.from_dict(item) for item in known.get("sources", [])
+        ]
+        known["quotes"] = [
+            LocatedQuote.from_dict(item) for item in known.get("quotes", [])
+        ]
+        if isinstance(known.get("independence"), Mapping):
+            known["independence"] = IndependenceReport.from_dict(known["independence"])
+        known["comparisons"] = [
+            TopicComparison.from_dict(item) for item in known.get("comparisons", [])
+        ]
+        known["conflicts"] = [
+            EvidenceConflict.from_dict(item) for item in known.get("conflicts", [])
+        ]
         return cls(**known, extra=extra)
 
 
@@ -370,7 +529,7 @@ class ResearchReport:
     truncated: bool = False
     stop_reason: str | None = None
     budget_usage: BudgetUsage | None = None
-    evidence: dict[str, Any] | None = None
+    evidence: EvidenceBundle | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
@@ -378,6 +537,8 @@ class ResearchReport:
         known["sources"] = [ResearchSource.from_dict(item) for item in known.get("sources", [])]
         if isinstance(known.get("budget_usage"), Mapping):
             known["budget_usage"] = BudgetUsage.from_dict(known["budget_usage"])
+        if isinstance(known.get("evidence"), Mapping):
+            known["evidence"] = EvidenceBundle.from_dict(known["evidence"])
         return cls(**known, extra=extra)
 
 

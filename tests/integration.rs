@@ -887,6 +887,91 @@ async fn media_proxies_share_the_rate_limiter() {
 }
 
 #[tokio::test]
+async fn html_pages_apply_security_headers_and_home_overrides() {
+    let mut settings = settings_for(&start_fake_engine().await);
+    settings.search.autocomplete = "mwmbl".into();
+    let app = app(settings);
+    for uri in ["/", "/search?q=rust", "/preferences", "/about", "/stats"] {
+        let (status, body, headers) = get_uri(&app, uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(headers[header::X_FRAME_OPTIONS], "SAMEORIGIN");
+        assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
+        assert!(!body.contains("Settings file:"));
+    }
+    let (status, body, _) = get_uri(&app, "/?theme=dark&autocomplete=none").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("data-theme=\"dark\""));
+    assert!(body.contains("var remoteEnabled = false"));
+    for uri in ["/?theme=invalid", "/?autocomplete=invalid"] {
+        let (status, _, headers) = get_uri(&app, uri).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
+    }
+}
+
+#[tokio::test]
+async fn open_tabs_follow_autocomplete_cookie_changes_unless_overridden() {
+    let mut settings = settings_for(&start_fake_engine().await);
+    settings.search.autocomplete = "mwmbl".into();
+    let app = app(settings);
+    for uri in ["/", "/search?q=rust"] {
+        for cookie in ["", "autocomplete=wikipedia"] {
+            let (status, body) = get_with_cookie(&app, uri, cookie).await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(body.contains("var remoteEnabled = true"));
+            assert!(!body.contains("&backend=mwmbl"));
+            assert!(!body.contains("&backend=wikipedia"));
+            assert!(body.contains("&backend=none"));
+        }
+    }
+    let (_, body) = get_with_cookie(&app, "/?autocomplete=wikipedia", "autocomplete=none").await;
+    assert!(body.contains("&backend=wikipedia"));
+    let (status, body) = get_with_cookie(&app, "/autocompleter?q=rust", "autocomplete=none").await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "[]"));
+}
+
+#[tokio::test]
+async fn preferences_enforce_origin_and_fetch_metadata() {
+    let mut settings = settings_for("http://127.0.0.1:1");
+    settings.server.base_url = Some("https://search.example/".into());
+    let app = app(settings);
+    for (origin, site, allowed) in [
+        ("https://search.example", "same-origin", true),
+        ("https://search.example", "cross-site", false),
+        ("https://search.example.other", "same-site", false),
+        ("http://search.example", "same-site", false),
+        ("https://search.example:8443", "same-site", false),
+        ("null", "same-site", false),
+        ("", "cross-site", false),
+    ] {
+        let mut request = Request::post("/preferences")
+            .header(header::HOST, "search.example")
+            .header("sec-fetch-site", site);
+        if !origin.is_empty() {
+            request = request.header(header::ORIGIN, origin);
+        }
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::from("action=reset")).unwrap())
+            .await
+            .unwrap();
+        if allowed {
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+            assert!(
+                response.headers()[header::SET_COOKIE]
+                    .to_str()
+                    .unwrap()
+                    .contains("SameSite=Lax")
+            );
+        } else {
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{origin} {site}");
+            assert!(!response.headers().contains_key(header::SET_COOKIE));
+        }
+    }
+}
+
+#[tokio::test]
 async fn preferences_are_stored_in_cookies() {
     let base_url = start_fake_engine().await;
     let app = app(settings_for(&base_url));
@@ -911,6 +996,11 @@ async fn preferences_are_stored_in_cookies() {
         .iter()
         .map(|value| value.to_str().unwrap().to_string())
         .collect();
+    assert!(
+        cookies
+            .iter()
+            .all(|cookie| cookie.contains("; SameSite=Lax"))
+    );
     assert!(
         cookies
             .iter()
