@@ -1723,8 +1723,11 @@ fn auto_sitemap_entries(
     match state.request(client, seed.clone(), delay, Resource::Page) {
         Ok(response) if response.status().is_success() => {
             if let Some(bytes) = read_capped(response, MAX_BODY_BYTES) {
-                let html = Html::parse_document(&String::from_utf8_lossy(&bytes));
-                html_links = crawl::html_sitemap_links(&html, seed);
+                if let Ok(html) = rustxng::content::parse_html(&String::from_utf8_lossy(&bytes)) {
+                    html_links = crawl::html_sitemap_links(&html, seed);
+                } else {
+                    state.note_discovery_incomplete();
+                }
             } else {
                 state.note_discovery_incomplete();
             }
@@ -3102,7 +3105,18 @@ fn fetch(
         };
     };
     let body = String::from_utf8_lossy(&bytes).into_owned();
-    let html = Html::parse_document(&body);
+    let Ok(html) = rustxng::content::parse_html(&body) else {
+        counters.failed.fetch_add(1, Ordering::Relaxed);
+        crawl.note_discovery_incomplete();
+        return if directives.noindex {
+            Fetch::Remove {
+                urls: aliases,
+                links: Vec::new(),
+            }
+        } else {
+            Fetch::Skipped
+        };
+    };
     let meta = crawl::meta_directives(&html, crawl::PRODUCT);
     directives.noindex |= meta.noindex;
     directives.nofollow |= meta.nofollow;
