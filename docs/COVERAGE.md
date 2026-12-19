@@ -6,7 +6,7 @@ SearXNGのエンジン定義を移植しています。Google関連の一部エ�
 python3 tools/provider_inventory.py   # docs/providers.csv を更新
 ```
 
-現在の同梱設定は253エントリで、既定で有効なのは35件です。
+現在の同梱設定は178エントリで、既定で有効なのは35件です。
 
 ## 過去の移植時点の記録（現在の既定設定ではない）
 
@@ -48,12 +48,12 @@ python3 tools/provider_inventory.py   # docs/providers.csv を更新
 上流と同じく、次は認証情報や自前インスタンスの設定が必要なため `disabled = true` にしています。
 
 - API キー: `braveapi`, `kagi`, `exaapi`, `deepseek`, `wolframalpha_api`, `springer`, `flickr`, `giphy`, `soundcloud`, `marginalia`, `jina`, `ollama`, `spotify` など
-- 自前インスタンス: `lemmy`, `mastodon`, `peertube`, `sepiasearch`, `discourse`, `torznab`, `annas_archive`, `yacy`, `zlibrary`, `searx 系`
+- 自前インスタンス: `lemmy`, `mastodon`, `peertube`, `sepiasearch`, `discourse`, `torznab`, `annas_archive`, `yacy`, `searx 系`
 - 翻訳系: `deepl`, `libretranslate`, `translated`
 
 ## 移植時の意図的な差分
 
-- **2 リクエスト必要なエンジン**（PubMed の esearch→efetch、Open-Meteo のジオコーディング、Ahmia のトークン取得など）は、単一リクエストで取得できる代替エンドポイントを使うか、トークン等を設定値から受け取ります。各ファイル冒頭に明記しています。
+- **2 リクエスト必要なエンジン**（PubMed の esearch→efetch、Open-Meteo のジオコーディングなど）は、単一リクエストで取得できる代替エンドポイントを使うか、トークン等を設定値から受け取ります。各ファイル冒頭に明記しています。
 - **JavaScript 実行が必要なページ**は対象外、または JSON エンドポイントに切り替えています。
 - **アシスタント型エンジン**（`calculator` など）はプラグイン / アンサーラーとして実装しています。
 - **天気・通貨・翻訳**は answerer / engine のどちらでも扱えるよう、アンサーラーと engine の両方を用意しています。

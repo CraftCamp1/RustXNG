@@ -446,18 +446,6 @@ categories = ["news"]
 # 44 engines imported from SearXNG settings.yml
 
 [[engines]]
-name = "abcnyheter"
-disabled = true  # category typo fixed: this entry never ran before; enable it after reviewing the provider
-engine = "xpath"
-shortcut = "abc"
-categories = ["general"]
-paging = true
-search_url = "https://startsiden.abcnyheter.no/sok/?q={query}&page={pageno}"
-results_xpath = "//ul[contains(@class, \"results__list\")]/li[contains(@class, \"result\")]"
-url_xpath = "./a/@href"
-title_xpath = "./a/h3"
-content_xpath = "./div"
-[[engines]]
 name = "nixos wiki"
 engine = "mediawiki"
 disabled = true # Disabled until endpoint/use conditions are reviewed.
@@ -465,18 +453,6 @@ shortcut = "nixw"
 categories = ["it", "software wikis"]
 base_url = "https://wiki.nixos.org/"
 search_type = "text"
-[[engines]]
-name = "ayo"
-engine = "xpath"
-shortcut = "ayo"
-categories = ["general"]
-search_url = "https://search.ayo.de/search?q={query}"
-results_xpath = "//div[contains(@class, 'search-result')]/div"
-url_xpath = ".//a/@href"
-title_xpath = ".//h3"
-content_xpath = ".//p"
-suggestion_xpath = ".//a[starts-with(@href, \"https://search.ayo.de\")]"
-disabled = true  # requires a base_url
 [[engines]]
 name = "bitbucket"
 engine = "xpath"
@@ -490,32 +466,6 @@ url_xpath = "//article[@class=\"repo-summary\"]//a[@class=\"repo-link\"]/@href"
 title_xpath = "//article[@class=\"repo-summary\"]//a[@class=\"repo-link\"]"
 content_xpath = "//article[@class=\"repo-summary\"]/p"
 [[engines]]
-name = "crowdview"
-disabled = true  # category typo fixed: this entry never ran before; enable it after reviewing the provider
-engine = "json_engine"
-shortcut = "cv"
-categories = ["general"]
-paging = false
-search_url = "https://crowdview-next-js.onrender.com/api/search-v3?query={query}"
-results_query = "results"
-url_query = "link"
-title_query = "title"
-content_query = "snippet"
-content_html_to_text = true
-title_html_to_text = true
-[[engines]]
-name = "encyclosearch"
-disabled = true  # category typo fixed: this entry never ran before; enable it after reviewing the provider
-engine = "json_engine"
-shortcut = "es"
-categories = ["general"]
-paging = true
-search_url = "https://encyclosearch.org/encyclosphere/search?q={query}&page={pageno}&resultsPerPage=15"
-results_query = "Results"
-url_query = "SourceURL"
-title_query = "Title"
-content_query = "Description"
-[[engines]]
 name = "etymonline"
 engine = "xpath"
 disabled = true # Disabled until endpoint/use conditions are reviewed.
@@ -527,18 +477,6 @@ url_xpath = "//a[contains(@class, \"word__name--\")]/@href"
 title_xpath = "//a[contains(@class, \"word__name--\")]"
 content_xpath = "//section[contains(@class, \"word__defination\")]"
 first_page_num = 1
-[[engines]]
-name = "fastbot"
-disabled = true  # category typo fixed: this entry never ran before; enable it after reviewing the provider
-engine = "xpath"
-shortcut = "fa"
-categories = ["general"]
-search_url = "https://fastbot.de/search?q={query}"
-results_xpath = "//section[contains(@class, 'organic-results')]/div[contains(@class, 'result-item')]"
-url_xpath = "(./a/@href)[last()]"
-title_xpath = "(./a)[last()]"
-content_xpath = "./div[contains(@class, 'snippet')]"
-suggestion_xpath = "//section[contains(@class, 'related-searches')]//a/span[1]"
 [[engines]]
 name = "free software directory"
 engine = "mediawiki"
@@ -564,18 +502,6 @@ content_xpath = ".//div[contains(@class, \"description\")]"
 thumbnail_xpath = ".//img[contains(@class, \"preview-img\")]/@src"
 first_page_num = 0
 [[engines]]
-name = "gabanza"
-disabled = true  # category typo fixed: this entry never ran before; enable it after reviewing the provider
-engine = "xpath"
-shortcut = "gab"
-categories = ["general"]
-timeout = 4
-search_url = "https://www.gabanza.com/search?query={query}"
-results_xpath = "//div[contains(@class, \"border-t\")]/div/div"
-url_xpath = "(.//a/@href)[1]"
-title_xpath = "./a"
-content_xpath = ".//p"
-[[engines]]
 name = "gentoo"
 engine = "mediawiki"
 disabled = true # Disabled until endpoint/use conditions are reviewed.
@@ -585,19 +511,6 @@ timeout = 10
 base_url = "https://wiki.gentoo.org/"
 search_type = "text"
 api_path = "api.php"
-[[engines]]
-name = "habrahabr"
-disabled = true  # category typo fixed: this entry never ran before; enable it after reviewing the provider
-engine = "xpath"
-shortcut = "habr"
-categories = ["it"]
-paging = true
-timeout = 4.0
-search_url = "https://habr.com/en/search/page{pageno}/?q={query}"
-results_xpath = "//article[contains(@class, \"tm-articles-list__item\")]"
-url_xpath = ".//a[@class=\"tm-title__link\"]/@href"
-title_xpath = ".//a[@class=\"tm-title__link\"]"
-content_xpath = ".//div[contains(@class, \"article-formatted-body\")]"
 [[engines]]
 name = "hoogle"
 engine = "xpath"
@@ -609,29 +522,6 @@ results_xpath = "//div[@class=\"result\"]"
 url_xpath = ".//div[@class=\"ans\"]//a/@href"
 title_xpath = ".//div[@class=\"ans\"]//a"
 content_xpath = ".//div[@class=\"from\"]"
-[[engines]]
-name = "library genesis"
-disabled = true  # category typo fixed: this entry never ran before; enable it after reviewing the provider
-engine = "xpath"
-shortcut = "lg"
-categories = ["files"]
-timeout = 7.0
-search_url = "https://libgen.rs/search.php?req={query}"
-url_xpath = "//a[contains(@href,\"book/index.php?md5\")]/@href"
-title_xpath = "//a[contains(@href,\"book/\")]/text()[1]"
-content_xpath = "//td/a[1][contains(@href,\"=author\")]/text()"
-[[engines]]
-name = "lobste.rs"
-disabled = true  # category typo fixed: this entry never ran before; enable it after reviewing the provider
-engine = "xpath"
-shortcut = "lo"
-categories = ["it"]
-timeout = 5.0
-search_url = "https://lobste.rs/search?q={query}&what=stories&order=relevance"
-results_xpath = "//li[contains(@class, \"story\")]"
-url_xpath = ".//a[@class=\"u-url\"]/@href"
-title_xpath = ".//a[@class=\"u-url\"]"
-content_xpath = ".//a[@class=\"domain\"]"
 [[engines]]
 name = "mdn"
 engine = "json_engine"
@@ -652,57 +542,6 @@ url_query = "mdn_url"
 title_query = "title"
 content_query = "summary"
 url_prefix = "https://developer.mozilla.org"
-[[engines]]
-name = "mankier"
-disabled = true  # category typo fixed: this entry never ran before; enable it after reviewing the provider
-engine = "json_engine"
-shortcut = "man"
-categories = ["it"]
-search_url = "https://www.mankier.com/api/v2/mans/?q={query}"
-results_query = "results"
-url_query = "url"
-title_query = "name"
-content_query = "description"
-[[engines]]
-name = "openairedatasets"
-disabled = true  # category typo fixed: this entry never ran before; enable it after reviewing the provider
-engine = "json_engine"
-shortcut = "oad"
-categories = ["science"]
-paging = true
-timeout = 5.0
-search_url = "https://api.openaire.eu/search/datasets?format=json&page={pageno}&size=10&title={query}"
-results_query = "response/results/result"
-url_query = "metadata/oaf:entity/oaf:result/children/instance/webresource/url/$"
-title_query = "metadata/oaf:entity/oaf:result/title/$"
-content_query = "metadata/oaf:entity/oaf:result/description/$"
-content_html_to_text = true
-[[engines]]
-name = "openairepublications"
-disabled = true  # category typo fixed: this entry never ran before; enable it after reviewing the provider
-engine = "json_engine"
-shortcut = "oap"
-categories = ["science"]
-paging = true
-timeout = 5.0
-search_url = "https://api.openaire.eu/search/publications?format=json&page={pageno}&size=10&title={query}"
-results_query = "response/results/result"
-url_query = "metadata/oaf:entity/oaf:result/children/instance/webresource/url/$"
-title_query = "metadata/oaf:entity/oaf:result/title/$"
-content_query = "metadata/oaf:entity/oaf:result/description/$"
-content_html_to_text = true
-[[engines]]
-name = "openrepos"
-disabled = true  # category typo fixed: this entry never ran before; enable it after reviewing the provider
-engine = "xpath"
-shortcut = "or"
-categories = ["files"]
-paging = true
-timeout = 4.0
-search_url = "https://openrepos.net/search/node/{query}?page={pageno}"
-url_xpath = "//li[@class=\"search-result\"]//h3[@class=\"title\"]/a/@href"
-title_xpath = "//li[@class=\"search-result\"]//h3[@class=\"title\"]/a"
-content_xpath = "//li[@class=\"search-result\"]//div[@class=\"search-snippet-info\"]//p[@class=\"search-snippet\"]"
 [[engines]]
 name = "packagist"
 engine = "json_engine"
@@ -731,31 +570,6 @@ url_xpath = "./div/h3/a/@href"
 title_xpath = "./div/h3/a"
 content_xpath = "./div/div/div[contains(@class,\"packages-description\")]/span"
 first_page_num = 1
-[[engines]]
-name = "tmdb"
-disabled = true  # category typo fixed: this entry never ran before; enable it after reviewing the provider
-engine = "xpath"
-shortcut = "tm"
-categories = ["movies"]
-paging = true
-search_url = "https://www.themoviedb.org/search?page={pageno}&query={query}"
-results_xpath = "//div[contains(@class,\"movie\") or contains(@class,\"tv\")]//div[contains(@class,\"card\")]"
-url_xpath = ".//div[contains(@class,\"poster\")]/a/@href"
-title_xpath = ".//div[contains(@class,\"title\")]//h2"
-content_xpath = ".//div[contains(@class,\"overview\")]"
-thumbnail_xpath = ".//img/@src"
-[[engines]]
-name = "torch"
-disabled = true  # category typo fixed: this entry never ran before; enable it after reviewing the provider
-engine = "xpath"
-shortcut = "tch"
-categories = ["onions"]
-paging = true
-search_url = "http://xmh57jrknzkhv6y3ls3ubitzfqnkrwxhopf5aygthi7d6rplyvk3noyd.onion/cgi-bin/omega/omega?P={query}&DEFAULTOP=and"
-results_xpath = "//table//tr"
-url_xpath = "./td[2]/a"
-title_xpath = "./td[2]/b"
-content_xpath = "./td[2]/small"
 [[engines]]
 name = "wiby"
 engine = "json_engine"
@@ -849,18 +663,6 @@ content_xpath = "./span/p"
 suggestion_xpath = "/html/body/main/div/div[@class=\"search__suggestions\"]/p/a"
 first_page_num = 1
 [[engines]]
-name = "reloado"
-disabled = true  # category typo fixed: this entry never ran before; enable it after reviewing the provider
-engine = "xpath"
-shortcut = "rel"
-categories = ["general"]
-paging = true
-search_url = "https://reloado.com/search?q={query}&page={pageno}"
-results_xpath = "//div[contains(@class, 'result-item')]"
-url_xpath = ".//div[contains(@class, 'result-title')]/a/@href"
-title_xpath = ".//div[contains(@class, 'result-title')]/a"
-content_xpath = ".//div[contains(@class, 'result-excerpt')]"
-[[engines]]
 name = "woxikon.de synonyme"
 engine = "xpath"
 disabled = true # Disabled until endpoint/use conditions are reviewed.
@@ -871,28 +673,6 @@ search_url = "https://synonyme.woxikon.de/synonyme/{query}.php"
 url_xpath = "//div[@class=\"upper-synonyms\"]/a/@href"
 title_xpath = "//div[@class=\"upper-synonyms\"]/a"
 content_xpath = "//div[@class=\"synonyms-list-group\"]"
-[[engines]]
-name = "wikimini"
-disabled = true  # category typo fixed: this entry never ran before; enable it after reviewing the provider
-engine = "xpath"
-shortcut = "wkmn"
-categories = ["general"]
-search_url = "https://fr.wikimini.org/w/index.php?search={query}&title=Sp%C3%A9cial%3ASearch&fulltext=Search"
-url_xpath = "//li/div[@class=\"mw-search-result-heading\"]/a/@href"
-title_xpath = "//li//div[@class=\"mw-search-result-heading\"]/a"
-content_xpath = "//li/div[@class=\"searchresult\"]"
-[[engines]]
-name = "zapmeta"
-disabled = true  # category typo fixed: this entry never ran before; enable it after reviewing the provider
-engine = "xpath"
-shortcut = "zpm"
-categories = ["general"]
-paging = true
-search_url = "https://www.zapmeta.com/search?q={query}&pg={pageno}"
-results_xpath = "//article[contains(@class, \"organic-results-item\")]"
-url_xpath = "./h2/a/@href"
-title_xpath = "./h2"
-content_xpath = "./p"
 [[engines]]
 name = "minecraft wiki"
 engine = "mediawiki"
@@ -950,13 +730,6 @@ disabled = true # Disabled until endpoint/use conditions are reviewed.
 shortcut = "apk"
 categories = ["it", "apps"]
 paging = true
-
-[[engines]]
-name = "bandcamp"
-disabled = true  # category typo fixed: this entry never ran before; enable it after reviewing the provider
-engine = "bandcamp"
-shortcut = "bc"
-categories = ["music"]
 
 [[engines]]
 name = "genius"
@@ -1077,13 +850,6 @@ disabled = true # Internal endpoint; official API migration needs attribution re
 shortcut = "us"
 categories = ["stock images"]
 paging = true
-
-[[engines]]
-name = "artstation"
-disabled = true  # category typo fixed: this entry never ran before; enable it after reviewing the provider
-engine = "artstation"
-shortcut = "as"
-categories = ["images"]
 
 [[engines]]
 name = "deviantart"
@@ -1626,71 +1392,6 @@ categories = ["images"]
 paging = true
 disabled = true  # needs credentials or an instance URL
 [[engines]]
-name = "acfun"
-engine = "acfun"
-shortcut = "acf"
-categories = ["videos"]
-paging = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "ahmia"
-engine = "ahmia"
-categories = ["onions"]
-paging = true
-time_range_support = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "bilibili"
-engine = "bilibili"
-shortcut = "bil"
-categories = ["videos"]
-paging = true
-time_range_support = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "bt4g"
-engine = "bt4g"
-shortcut = "bt4g"
-categories = ["files"]
-paging = true
-time_range_support = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "btdigg"
-engine = "btdigg"
-shortcut = "bt"
-categories = ["files"]
-paging = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "chefkoch"
-engine = "chefkoch"
-shortcut = "chef"
-categories = []
-paging = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "destatis"
-engine = "destatis"
-shortcut = "destat"
-categories = []
-paging = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "huggingface"
-engine = "huggingface"
-shortcut = "hf"
-categories = ["it", "repos"]
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
 name = "jina"
 engine = "jina"
 shortcut = "ji"
@@ -1707,41 +1408,9 @@ categories = ["it", "packages"]
 # verified working (returned results in the engine sweep)
 
 [[engines]]
-name = "metacpan"
-engine = "metacpan"
-shortcut = "cpan"
-categories = ["it", "packages"]
-paging = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "nvd"
-engine = "nvd"
-shortcut = "nvd"
-categories = ["it"]
-paging = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "pdbe"
-engine = "pdbe"
-shortcut = "pdb"
-categories = ["science"]
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
 name = "torznab"
 engine = "torznab"
 categories = ["files"]
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "ansa"
-engine = "ansa"
-shortcut = "ans"
-categories = ["news"]
-paging = true
-time_range_support = true
 disabled = true  # unverified; remove when confirmed working
 
 [[engines]]
@@ -1749,30 +1418,6 @@ name = "apple_maps"
 engine = "apple_maps"
 shortcut = "apm"
 categories = ["map"]
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "archlinux"
-engine = "archlinux"
-shortcut = "al"
-categories = ["it", "software wikis"]
-paging = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "boardreader"
-engine = "boardreader"
-shortcut = "boa"
-categories = ["general", "social media"]
-paging = true
-time_range_support = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "devicons"
-engine = "devicons"
-shortcut = "di"
-categories = ["images", "icons"]
 disabled = true  # unverified; remove when confirmed working
 
 [[engines]]
@@ -1791,39 +1436,6 @@ disabled = true  # no answer of either benchmark came from it (2026-11-04); it o
 paging = true
 
 [[engines]]
-name = "il_post"
-engine = "il_post"
-shortcut = "pst"
-categories = ["news"]
-paging = true
-time_range_support = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "ipernity"
-engine = "ipernity"
-shortcut = "ip"
-categories = ["images"]
-paging = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "magnific"
-engine = "magnific"
-shortcut = "mag"
-categories = ["stock images"]
-paging = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "mediathekviewweb"
-engine = "mediathekviewweb"
-shortcut = "mvw"
-categories = ["videos"]
-paging = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
 name = "microsoft_learn"
 engine = "microsoft_learn"
 disabled = true # Disabled until endpoint/use conditions are reviewed.
@@ -1833,69 +1445,12 @@ paging = true
 # verified working (returned results in the engine sweep)
 
 [[engines]]
-name = "moviepilot"
-engine = "moviepilot"
-shortcut = "mp"
-categories = ["movies"]
-paging = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "picjumbo"
-engine = "picjumbo"
-shortcut = "pj"
-categories = ["stock images"]
-paging = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "podchaser"
-engine = "podchaser"
-shortcut = "poc"
-categories = []
-paging = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "reuters"
-engine = "reuters"
-shortcut = "reuters"
-categories = ["news"]
-paging = true
-time_range_support = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
 name = "rottentomatoes"
 engine = "rottentomatoes"
 disabled = true
 shortcut = "rt"
 categories = ["movies"]
 # verified working (results observed in the engine sweep)
-
-[[engines]]
-name = "s1search_rampjs"
-engine = "s1search_rampjs"
-shortcut = "s1j"
-categories = ["general"]
-paging = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "scanr_structures"
-engine = "scanr_structures"
-shortcut = "scs"
-categories = ["science"]
-paging = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "iseek"
-engine = "iseek"
-shortcut = "isk"
-categories = ["general"]
-paging = true
-disabled = true  # unverified; remove when confirmed working
 
 [[engines]]
 name = "keenable"
@@ -1911,31 +1466,6 @@ name = "libretranslate"
 engine = "libretranslate"
 shortcut = "lt"
 categories = ["general", "translate"]
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "privacywall"
-engine = "privacywall"
-shortcut = "pw"
-categories = ["general"]
-paging = true
-time_range_support = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "public_domain_image_archive"
-engine = "public_domain_image_archive"
-shortcut = "pdia"
-categories = ["images"]
-paging = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "radio_browser"
-engine = "radio_browser"
-shortcut = "rb"
-categories = ["music", "radio"]
-paging = true
 disabled = true  # unverified; remove when confirmed working
 
 [[engines]]
@@ -1955,128 +1485,10 @@ paging = true
 disabled = true  # unverified; remove when confirmed working
 
 [[engines]]
-name = "findthatmeme"
-engine = "findthatmeme"
-shortcut = "ftm"
-categories = ["images"]
-paging = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "frinkiac"
-engine = "frinkiac"
-shortcut = "frk"
-categories = ["images"]
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "fyyd"
-engine = "fyyd"
-shortcut = "fy"
-categories = []
-paging = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "gmx"
-engine = "gmx"
-shortcut = "gmx"
-categories = ["general"]
-paging = true
-time_range_support = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "ina"
-engine = "ina"
-shortcut = "in"
-categories = ["videos"]
-paging = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "lucide"
-engine = "lucide"
-shortcut = "luc"
-categories = ["images", "icons"]
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "tiger"
-engine = "tiger"
-shortcut = "tig"
-categories = ["general"]
-paging = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "tineye"
-engine = "tineye"
-shortcut = "tin"
-categories = ["general"]
-paging = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "uxwing"
-engine = "uxwing"
-shortcut = "ux"
-categories = ["images", "icons"]
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
 name = "deepl"
 engine = "deepl"
 shortcut = "dpl"
 categories = ["general", "translate"]
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "resulthunter"
-engine = "resulthunter"
-shortcut = "reh"
-categories = ["general"]
-paging = true
-time_range_support = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "searchzee"
-engine = "searchzee"
-shortcut = "sz"
-categories = ["general"]
-paging = true
-time_range_support = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "seekninja"
-engine = "seekninja"
-shortcut = "sen"
-categories = ["general"]
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "selfhst"
-engine = "selfhst"
-shortcut = "si"
-categories = ["images", "icons"]
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "senscritique"
-engine = "senscritique"
-shortcut = "scr"
-categories = ["movies"]
-paging = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "sogou_wechat"
-engine = "sogou_wechat"
-shortcut = "sogouw"
-categories = ["news"]
-paging = true
 disabled = true  # unverified; remove when confirmed working
 
 [[engines]]
@@ -2085,55 +1497,6 @@ engine = "spotify"
 shortcut = "stf"
 categories = ["music"]
 paging = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "stocksnap"
-engine = "stocksnap"
-shortcut = "sto"
-categories = ["stock images"]
-paging = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "swisscows_news"
-engine = "swisscows_news"
-shortcut = "swn"
-categories = ["news"]
-paging = true
-time_range_support = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "tagesschau"
-engine = "tagesschau"
-shortcut = "ts"
-categories = ["general", "news"]
-paging = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "voidlinux"
-engine = "voidlinux"
-shortcut = "void"
-categories = ["packages", "it"]
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "vuhuv"
-engine = "vuhuv"
-shortcut = "vu"
-categories = ["general"]
-paging = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "xprivo"
-engine = "xprivo"
-shortcut = "xpr"
-categories = ["general"]
-paging = true
-time_range_support = true
 disabled = true  # unverified; remove when confirmed working
 
 [[engines]]
@@ -2187,25 +1550,10 @@ categories = ["general", "translate"]
 disabled = true  # unverified; remove when confirmed working
 
 [[engines]]
-name = "wttr"
-engine = "wttr"
-shortcut = "wttr"
-categories = ["weather"]
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
 name = "yacy"
 engine = "yacy"
 shortcut = "ya"
 categories = ["general"]
-paging = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "yahoo_news"
-engine = "yahoo_news"
-shortcut = "yhn"
-categories = ["news"]
 paging = true
 disabled = true  # unverified; remove when confirmed working
 
@@ -2245,26 +1593,6 @@ name = "yandex_api"
 engine = "yandex_api"
 shortcut = "yandex"
 categories = ["general"]
-paging = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "duckduckgo_weather"
-engine = "duckduckgo_weather"
-categories = ["weather"]
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "yandex_music"
-engine = "yandex_music"
-categories = ["music"]
-paging = true
-disabled = true  # unverified; remove when confirmed working
-
-[[engines]]
-name = "zlibrary"
-engine = "zlibrary"
-categories = ["files", "books"]
 paging = true
 disabled = true  # unverified; remove when confirmed working
 

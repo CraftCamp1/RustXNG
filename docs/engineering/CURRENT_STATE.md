@@ -1,6 +1,6 @@
 # CURRENT_STATE — RustXNG
 
-基準日 2026-12-19。対象は `f6503c2` で、v1.0.0 リリース候補の状態を記録する。バージョン文字列は `Cargo.toml`、`Cargo.lock`、`docs/openapi.yaml`、SDK、`.release-please-manifest.json` で `0.70.1` のままなので、`v1.0.0` タグ作成時にリリースツールで一致させる必要がある。
+基準日 2026-12-19。対象は `v0.80.0` 以降の `main` で、v1.0.0 リリース候補に向けた段階リリース（`v0.80.0` → `v0.90.0` → `v0.95.0` → `v1.0.0-rc.1`）の状態を記録する。
 
 ## 何であるか
 
@@ -10,11 +10,11 @@ RustXNG はセルフホスト型のメタ検索エンジンです。外部プロ
 
 | 項目 | 値 | 確認方法 |
 | --- | --- | --- |
-| パッケージ | `rustxng 0.70.1`、edition 2024、MSRV 1.89。リリース対象は v1.0.0 | `Cargo.toml` |
+| パッケージ | `rustxng 0.80.0`、edition 2024、MSRV 1.89。`v1.0.0-rc.1` へ段階整備中 | `Cargo.toml` |
 | feature | `default = []`。データベース検索元は `--features db-engines` の opt-in | `Cargo.toml` |
 | バイナリ | `rustxng`、`rustxng-index`、`rustxng-wikidump` | `Cargo.toml`、`src/bin/` |
-| エンジン実装 | `src/engines/` の Rust ファイル 212 件。使えないアダプター 16 件は削除済み | `git ls-files 'src/engines/*.rs'` |
-| エンジン設定 | `settings.toml` の 253 エントリ（有効 35、無効 218）。応答しない・壊れた 20 エントリは削除済み | TOML の `engines` 配列、[PROVIDERS.md](../PROVIDERS.md) |
+| エンジン実装 | `src/engines/` の Rust ファイル 155 件。未検証・使えないアダプター群（計 73 モジュール）を削除済み | `git ls-files 'src/engines/*.rs'` |
+| エンジン設定 | `settings.toml` の 178 エントリ（有効 35、無効 143）。応答しない・壊れた・未検証のスクレイパー群を削除済み | TOML の `engines` 配列、[PROVIDERS.md](../PROVIDERS.md) |
 | 起動時に登録したエンジン | standard 35、full 40（API キーがある場合は `exaapi` が追加）、clean は外部エンジン 0 | `--check-config`、追加の API キーなし |
 | CI / 配布ワークフロー | ci、security、docker、release、release-please、nightly-bench、code-quality、maintenance、retry-ci、stale の 10 件 | `.github/workflows/` |
 | 設定スキーマ | `settings_schema_version = 1` を検証 | `src/settings.rs`、`--check-config` |
