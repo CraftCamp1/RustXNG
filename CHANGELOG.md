@@ -3,6 +3,18 @@
 
 このファイルの形式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に従います。バージョニング方針は本文末尾の「セマンティックバージョニング」を参照してください。
 
+## [0.95.1] - 2026-12-19
+
+### Security & Hardening
+
+* **HTML attribute DoS guard & socket write-stall protection:** Bounded per-tag attributes (256) and cumulative `<html>`/`<body>` attributes (512) before `html5ever` parsing to neutralize quadratic attribute deduplication, added a 30-second write-progress idle timeout and per-IP connection cap (128, /64 for IPv6) on the HTTP listener, and held `IdleTracker` guards across streaming response bodies.
+* **Web privacy & CSRF protection:** Signed infobox images through `/image_proxy` when enabled, kept open-tab autocomplete aligned with updated preference cookies, protected `POST /preferences` with `Origin`/`Sec-Fetch-Site` validation and `SameSite=Lax`, added baseline HTML security headers, and redacted `cache.url` credentials from config errors and local paths from `/about`.
+* **Database, crawler & wikidump hardening:** Switched `rustxng-index` scope pruning to URL origin + path-boundary matching, moved PostgreSQL/MongoDB onto shared runtimes with row/byte caps and explicit scalar decoding, switched MySQL/MariaDB to one-shot connections with stricter `MAX_EXECUTION_TIME` hint merging, clamped SQLite `busy_timeout` and opened read-only, bounded `valkey_server` connect/concurrency, and added transfer deadlines and child reaping to `rustxng-wikidump`.
+
+### Contracts, SDKs & Deployment
+
+* **OpenAPI, SDKs & Deploy Kit:** Documented `408`/`413`/`415`/`429` responses and separated `/autocompleter` query rules in `docs/openapi.yaml`, aligned Python/TypeScript `EvidenceBundle` schemas and added engine/plugin search overrides across all three SDKs, hardened `deploy/` manifests for single-replica MCP/Secret mounts and pinned image tags, improved `site/` ARIA tab keyboard navigation and 404/security headers, and fixed the Linux-only `SHA256SUMS` test on macOS CI.
+
 ## [0.95.0](https://github.com/RustXNG/RustXNG/compare/v0.90.0...v0.95.0) (2026-12-19)
 
 ### Stability & Hardening
