@@ -884,11 +884,6 @@ async fn media_proxies_share_the_rate_limiter() {
         body.contains("too many requests"),
         "unexpected body: {body}"
     );
-
-    // The favicon proxy counts in the same bucket.
-    let favicon = "/favicon_proxy?url=https%3A%2F%2Fexample.com";
-    let (status, _, _) = get_uri(&app, favicon).await;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
 }
 
 #[tokio::test]

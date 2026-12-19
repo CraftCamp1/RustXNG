@@ -27,7 +27,7 @@ RustXNG はセルフホスト型のメタ検索エンジンです。外部プロ
 | 稼働確認・監視 | `/healthz`、`/readyz`、`/stats`、`/stats/errors`、`/metrics`、`/config` |
 | 調査・ページ取得 | `/research`、`/map`、`/extract`、`/scrape`、`/crawl` |
 | MCP | `/mcp`（Streamable HTTP、既定無効） |
-| メディア | `/image_proxy`、`/favicon_proxy` |
+| メディア | `/image_proxy` |
 
 MCP ツールは `search`、`read_page`、`scrape_page`、`research` の 4 件で、stdio と Streamable HTTP の両方に対応します。`/mcp` は Host / Origin validation、設定時の Bearer 認証、共有 `PageReader`、64 セッション上限を持ちます。HTTP の詳細は [OpenAPI 定義](../openapi.yaml) と [CONTENT-API.md](../CONTENT-API.md)、MCP の出力は [AGENT-OUTPUT.md](../AGENT-OUTPUT.md) を参照してください。
 

@@ -6,7 +6,6 @@
 
 pub mod crawl_api;
 pub mod extract_api;
-pub mod favicons;
 pub mod feeds;
 pub mod handlers;
 pub mod image_proxy;
@@ -199,7 +198,6 @@ pub fn router_with_body_read_timeout(state: AppState, body_read_timeout: Duratio
         .route("/stats/errors", get(handlers::stats_errors))
         .route("/metrics", get(handlers::metrics))
         .route("/image_proxy", get(image_proxy::handler))
-        .route("/favicon_proxy", get(favicons::handler))
         .route(
             "/research",
             get(handlers::research).post(research_api::research_post),

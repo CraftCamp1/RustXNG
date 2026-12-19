@@ -64,7 +64,7 @@ python3 tools/provider_inventory.py   # docs/providers.csv を更新
 | --- | --- |
 | プラグイン 12 種 | 8 移植済み（hostnames / tracker_url_remover / time_zone / calculator / hash / oa_doi / self_info / unit_converter） |
 | アンサーラー | statistics / random / weather |
-| favicons | 実装（`/favicon_proxy`、キャッシュ付き） |
+| favicons | 未提供（テンプレートから参照されていない未使用 `/favicon_proxy` を削除済み） |
 | i18n（UI 翻訳） | 未提供。UI は単一テンプレートで、`src/locales.rs` のロケール一覧（57）だけを提供する。翻訳カタログは 2026-11-17 に削除 |
 | wikidata インフォボックス | 未提供（2026-11-17 に未使用実装を削除。`engines/wikidata.rs` の検索は残る） |
 | valkey / redis キャッシュ | メモリ内TTL/LRUとValkey/Redisバックエンドを実装済み。複数プロセス間の送信レート制御まで共有するものではない |
