@@ -144,8 +144,8 @@ Hacker News（Algolia）と Europe PMC も、自動利用についての規定�
 
 ## 全設定エントリの台帳
 
-[機械可読CSV](providers.csv)は同梱設定の全179エントリ（設定上有効38、無効141）を列挙します。[一次資料の確認記録](provider-policy.json)から、
-接続方式・規約URL・確認日・判断を載せます。**179件中53件は `unreviewed` のまま**で、すべて既定無効です。その他の無効な検索元には制限・登録条件などの確認記録があります。有効38件の条件付き確認と、無効な検索元の調査記録は区別します。
+[機械可読CSV](providers.csv)は同梱設定の全180エントリ（設定上有効38、無効142）を列挙します。[一次資料の確認記録](provider-policy.json)から、
+接続方式・規約URL・確認日・判断を載せます。**180件中53件は `unreviewed` のまま**で、すべて既定無効です。その他の無効な検索元には制限・登録条件などの確認記録があります。有効38件の条件付き確認と、無効な検索元の調査記録は区別します。
 
 自動取得を拒否する、検索に失敗し続ける、設定されたXPathを解釈できない、または未確認のまま放置されていた既定無効エントリと専用アダプター（57モジュール・75エントリ）を同梱設定から削除しました。
 
@@ -182,3 +182,17 @@ CAPTCHA・アクセス拒否による休止は固定期間（1日〜15日）を�
 1時間 → 6時間 → 24時間 → 7日（上限）と延び、成功した検索でリセットされます。
 休止中のエンジンは結果ページと JSON の `suspended_engines` に理由と残り秒数を表示します。
 接続先や利用条件は変更していません。
+
+## Optional Context.dev engine
+
+`context_dev` is disabled in the shipped profiles. To enable it explicitly, set
+`CONTEXT_DEV_API_KEY` (or the engine's `api_key`) and `disabled = false` in its
+`[[engines]]` entry. Calls use account credits; consult your Context account's
+current limits. `results_per_page` defaults to 10 and accepts 1–100.
+
+The engine uses the authenticated [web search API](https://docs.context.dev/api-reference/web-scraping/search.md)
+with query-relevant Highlights as result snippets, falling back to descriptions
+when Highlights are absent. Pagination, language, safe-search, and time-range
+filters are not advertised. This optional adapter does not enable Context in
+Standard, Clean, or Full by default. API access does not grant rights to
+third-party source content; operators remain responsible for their use.
