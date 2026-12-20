@@ -135,13 +135,21 @@ async fn a_timed_out_waiter_does_not_cancel_the_upstream_request() {
 async fn a_cancelled_leader_releases_the_request_for_a_waiter() {
     let calls = Arc::new(AtomicUsize::new(0));
     let count = calls.clone();
+    let arrived = Arc::new(tokio::sync::Notify::new());
+    let arrival = arrived.clone();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let release_first = release.clone();
     let (url, server) = serve(Router::new().route(
         "/",
         get(move || {
             let count = count.clone();
+            let arrival = arrival.clone();
+            let release_first = release_first.clone();
             async move {
-                count.fetch_add(1, Ordering::Relaxed);
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                if count.fetch_add(1, Ordering::Relaxed) == 0 {
+                    arrival.notify_one();
+                    release_first.notified().await;
+                }
                 "result"
             }
         }),
@@ -149,22 +157,27 @@ async fn a_cancelled_leader_releases_the_request_for_a_waiter() {
     .await;
     let network = network(&url);
     let cache = Cache::default();
-    let (leader, waiter) = tokio::join!(
-        network.fetch(
-            EngineRequest::get(&url),
-            Duration::from_millis(30),
-            Some(&cache),
-            None
-        ),
+    let fetch = || {
         network.fetch(
             EngineRequest::get(&url),
             Duration::from_secs(2),
             Some(&cache),
-            None
-        ),
-    );
-    assert!(matches!(leader, Err(NetworkError::Timeout)));
-    assert_eq!(waiter.unwrap().text(), "result");
+            None,
+        )
+    };
+    let mut waiter = std::pin::pin!(fetch());
+    {
+        let leader = std::pin::pin!(fetch());
+        // Hold the first response open until the leader is dropped to avoid timing races.
+        tokio::select! {
+            biased;
+            _ = leader => panic!("leader finished before cancellation"),
+            _ = &mut waiter => panic!("waiter did not wait for the leader"),
+            _ = arrived.notified() => {}
+        }
+    }
+    assert_eq!(waiter.await.unwrap().text(), "result");
+    release.notify_one();
     assert_eq!(calls.load(Ordering::Relaxed), 2);
     server.abort();
 }
