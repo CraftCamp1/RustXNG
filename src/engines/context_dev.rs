@@ -119,9 +119,15 @@ impl Engine for ContextDev {
             };
             let title = strip_tags(&json_str(item, "title"));
             let title = if title.is_empty() { url.clone() } else { title };
+            // Avoid coercing numbers or booleans into date strings.
+            let published = item
+                .get("published_at")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
             results.push(
                 ResultBuilder::new(url, title)
                     .content(strip_tags(&content))
+                    .published_date(published)
                     .build(),
             );
         }

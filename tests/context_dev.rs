@@ -97,3 +97,28 @@ fn shipped_engine_stays_disabled() {
     let settings = Settings::defaults();
     assert_eq!(settings.engine("context_dev").unwrap().disabled, Some(true));
 }
+#[test]
+fn keeps_publish_dates_only_when_provided_as_strings() {
+    let response = EngineResponse::new(
+        200,
+        "https://api.context.dev/v1/search",
+        br#"{"results":[
+            {"url":"https://example.org/dated","published_at":"2017-06-12T00:00:00.000Z"},
+            {"url":"https://example.org/null","published_at":null},
+            {"url":"https://example.org/missing"},
+            {"url":"https://example.org/number","published_at":1497225600}
+        ]}"#
+        .to_vec(),
+    );
+    let items = engine().parse(&response, &query("rust")).unwrap();
+    let dates: Vec<Option<&str>> = items
+        .iter()
+        .map(|item| {
+            let rustxng::engine::EngineItem::Result(result) = item else {
+                panic!("result expected")
+            };
+            result.published_date.as_deref()
+        })
+        .collect();
+    assert_eq!(dates, [Some("2017-06-12T00:00:00.000Z"), None, None, None]);
+}
