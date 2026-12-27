@@ -597,12 +597,23 @@ pub fn opensearch_response(state: &AppState) -> Response {
 
 /// Minimal XML escaping for the feed bodies.
 pub fn escape(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
+    let mut escaped = String::with_capacity(value.len());
+    let mut start = 0;
+    for (index, byte) in value.bytes().enumerate() {
+        let entity = match byte {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            b'"' => "&quot;",
+            b'\'' => "&apos;",
+            _ => continue,
+        };
+        escaped.push_str(&value[start..index]);
+        escaped.push_str(entity);
+        start = index + 1;
+    }
+    escaped.push_str(&value[start..]);
+    escaped
 }
 
 #[cfg(test)]
