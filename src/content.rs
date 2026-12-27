@@ -2743,8 +2743,8 @@ impl<'a> Renderer<'a> {
         };
         match anchor.url {
             Some(url) if !self.line[anchor.at + 1..].trim().is_empty() => {
-                self.line
-                    .push_str(&format!("]({})", link_destination(&url)));
+                self.line.push(']');
+                push_link_destination(&mut self.line, &url);
             }
             Some(_) => {
                 // No link text: drop the `[` rather than emit `[](u)`.
@@ -2767,8 +2767,10 @@ impl<'a> Renderer<'a> {
             .attr("alt")
             .map(|alt| escape_text(&normalise(alt)))
             .unwrap_or_default();
-        self.line
-            .push_str(&format!("![{alt}]({})", link_destination(&url)));
+        self.line.push_str("![");
+        self.line.push_str(&alt);
+        self.line.push(']');
+        push_link_destination(&mut self.line, &url);
     }
 
     fn list_item(&mut self, element: &ElementRef<'_>) {
@@ -2872,12 +2874,16 @@ fn escape_leading(text: &str) -> String {
 
 /// A link destination: `](url)` breaks on a literal `)` or space, which URLs
 /// may legally carry — the `<>` form is immune to both.
-fn link_destination(url: &str) -> String {
+fn push_link_destination(line: &mut String, url: &str) {
+    line.push('(');
     if url.contains(['(', ')', ' ']) {
-        format!("<{url}>")
+        line.push('<');
+        line.push_str(url);
+        line.push('>');
     } else {
-        url.to_string()
+        line.push_str(url);
     }
+    line.push(')');
 }
 
 macro_rules! metadata_selector {
