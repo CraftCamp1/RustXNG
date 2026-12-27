@@ -1077,9 +1077,12 @@ pub(crate) fn bounded_resp_length(header: &str, limit: usize) -> Result<usize, S
 
 /// Encode a RESP array command from string arguments.
 pub(crate) fn encode_resp_command(args: &[&str]) -> String {
+    use std::fmt::Write as _;
+
     let mut request = format!("*{}\r\n", args.len());
     for argument in args {
-        request.push_str(&format!("${}\r\n{}\r\n", argument.len(), argument));
+        write!(request, "${}\r\n{}\r\n", argument.len(), argument)
+            .expect("writing to a String cannot fail");
     }
     request
 }
